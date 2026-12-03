@@ -1,0 +1,15 @@
+# Databricks Apps deployment configuration for the fraud agent API.
+# Deployment is done via the Databricks Apps GUI — see DEPLOYMENT.md.
+# Nothing in this repo auto-deploys or auto-enables paid resources.
+command:
+  - uvicorn
+  - api:app
+  - --host
+  - "0.0.0.0"
+  - --port
+  - "8000"
+env:
+  # Lakebase endpoint resource path (not auto-injected by the platform;
+  # resolved from the app's Lakebase postgres resource).
+  - name: LAKEBASE_ENDPOINT
+    valueFrom: postgres

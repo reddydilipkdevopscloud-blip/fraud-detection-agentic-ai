@@ -1,0 +1,36 @@
+# Direct dependencies — exact Stack A pins.
+#
+# Baseline: 161-distribution isolated resolution installed to a scratch
+# target dir and validated on 2026-12-02 against the workspace package
+# mirror: all direct pins resolve exactly; every application module
+# imports in a clean interpreter; ChatDatabricks imports natively.
+#
+# Full transitive lock: requirements-lock.txt (all 161 exact versions).
+#
+# Constraint notes (do not relax):
+# - mcp capped <2.0: mcp 2.x changed the FastMCP API used by mcp_server.py.
+# - langgraph-prebuilt pinned at 1.0.8: >=1.0.9 imports ExecutionInfo from
+#   langgraph.runtime (needs langgraph>=1.1) and breaks ToolNode imports
+#   under langgraph 1.0.x.
+# - `from databricks_langchain import ChatDatabricks` is the validated
+#   import path (do NOT switch to langchain-databricks — 0.1.2 is frozen
+#   at langchain-core<0.4 and conflicts with langgraph-checkpoint>=4.3).
+#
+# Direct pins:
+databricks-sdk==0.171.0
+psycopg[binary,pool]==3.3.9
+psycopg-pool==3.3.3
+langgraph==1.0.10
+langgraph-prebuilt==1.0.8
+langgraph-checkpoint==4.3.2
+langgraph-checkpoint-postgres==3.2.1
+databricks-langchain==0.23.0
+langchain==1.2.10
+langchain-core==1.8.5
+langchain-community==0.4.1
+langchain-mcp-adapters==0.3.2
+mcp==1.30.0
+fastapi==0.165.0
+uvicorn==0.55.0
+pydantic==2.14.4
+httpx==0.29.0

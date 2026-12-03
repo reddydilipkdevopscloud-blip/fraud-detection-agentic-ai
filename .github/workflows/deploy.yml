@@ -1,0 +1,88 @@
+# MANUAL-ONLY deployment preparation workflow.
+#
+# SECURITY MODEL:
+#   - Runs ONLY via workflow_dispatch (a human clicks Run in the
+#     Actions tab). NEVER on push, PR or schedule.
+#   - The job targets the `production` GitHub environment; configure
+#     that environment with REQUIRED REVIEWERS (Settings ->
+#     Environments -> production -> Required reviewers) so every run
+#     stalls until a designated approver explicitly approves.
+#   - This workflow performs PRE-DEPLOY VALIDATION AND PACKAGING ONLY.
+#     It does NOT deploy to Databricks, does NOT create or modify any
+#     Databricks resource (endpoints, pipelines, jobs, Lakebase),
+#     does NOT push anything anywhere, and stores no credentials.
+#     The actual deployment is done by a human in the Databricks
+#     Apps GUI, following DEPLOYMENT.md.
+
+name: Deploy (manual, gated)
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  pre-deploy-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production   # requires manual approval when configured
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install exact pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Full test suite must pass before any deployment
+        env:
+          AUTHORIZED_REVIEWERS: ci-reviewer@example.com
+        run: |
+          pip install pytest
+          python -m pytest tests/ --tb=short -p no:cacheprovider
+
+      - name: Package source (no virtualenv, no credentials)
+        run: |
+          mkdir -p dist
+          tar --exclude='.git' --exclude='.github' --exclude='.pytest_cache' \
+              --exclude='__pycache__' --exclude='backups' \
+              --exclude='*.pyc' -czf dist/fraud-agent-src.tar.gz .
+          sha256sum dist/fraud-agent-src.tar.gz > dist/fraud-agent-src.tar.gz.sha256
+
+      - name: Upload package artifact (human deploys via Databricks Apps GUI)
+        uses: actions/upload-artifact@v4
+        with:
+          name: fraud-agent-src
+          path: dist/
+          retention-days: 7
+
+      - name: Deployment checklist (manual steps for the approver)
+        run: |
+          cat <<'EOF'
+          ============================================================
+          PRE-DEPLOY VALIDATION PASSED. Next steps are MANUAL:
+
+          1. Re-enable the Lakebase `primary` endpoint (disabled today)
+             OR confirm the app's postgres resource is attached.
+          2. Recreate / verify the fraud Model Serving endpoint
+             (fraud-detection-serving) — currently deleted.
+          3. Set AUTHORIZED_REVIEWERS in the app's env config
+             (comma-separated reviewer emails). Fail-closed without it.
+          4. Deploy via Databricks Apps GUI (see DEPLOYMENT.md).
+          5. Verify /health (alive) and /health/ready after startup.
+
+          This workflow did NOT modify any Databricks resource.
+          ============================================================
+          EOF

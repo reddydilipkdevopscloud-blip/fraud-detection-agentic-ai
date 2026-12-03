@@ -1,0 +1,106 @@
+# CI pipeline for the Fraud Detection Agent.
+#
+# Runs on every push and pull request. NEVER deploys anything: it
+# only validates dependencies, compiles, runs the (fully mocked)
+# test suite, and scans for secrets / XSS sinks. Deployment is a
+# separate MANUAL workflow (deploy.yml) with an approval gate.
+#
+# No credentials are stored in this file or in the repo. The suite
+# is hermetic: it mocks Lakebase, Model Serving, Vector Search and
+# the LLM, so CI needs no Databricks secrets.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install exact pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify direct pins match the Stack A lock
+        run: |
+          python - <<'EOF'
+          import importlib.metadata as md
+          expected = {}
+          for line in open("requirements.txt"):
+              line = line.strip()
+              if line and not line.startswith("#") and "==" in line:
+                  name, ver = line.split("==")
+                  expected[name.split("[")[0].lower()] = ver
+          failures = []
+          for name, ver in expected.items():
+              try:
+                  actual = md.version(name)
+              except Exception:
+                  failures.append(f"{name}: NOT INSTALLED (expected {ver})")
+                  continue
+              if actual != ver:
+                  failures.append(f"{name}: {actual} != pinned {ver}")
+          if failures:
+              print("PIN MISMATCHES:"); [print(" -", f) for f in failures]
+              raise SystemExit(1)
+          print(f"All {len(expected)} direct pins resolved exactly.")
+          EOF
+
+      - name: Compile all modules
+        run: |
+          python -m compileall -q config.py observability.py llm.py \
+            fraud_tools.py rag_retriever.py lakebase_pool.py agent_state.py \
+            agent_graph.py hitl.py mcp_server.py api.py
+
+      - name: Run test suite (fully mocked — no Databricks access needed)
+        env:
+          AUTHORIZED_REVIEWERS: ci-reviewer@example.com
+        run: |
+          pip install pytest
+          python -m pytest tests/ -v --tb=short -p no:cacheprovider
+
+      - name: Secret scan (fail on credential-shaped strings)
+        run: |
+          # Refuse Databricks/OCI tokens, private keys and obvious
+          # passwords committed to the repo.
+          ! grep -rInE \
+            "dapi[0-9a-f]{20,}|dpat-[0-9a-zA-Z]{20,}|-----BEGIN (RSA|OPENSSH|EC|PGP) PRIVATE KEY-----|passw(or)?d\\s*[:=]\\s*['\"][^'\"]{8,}" \
+            --include='*.py' --include='*.yml' --include='*.yaml' \
+            --include='*.md' --include='*.html' --include='*.txt' . \
+            || { echo 'Secret-like string found in repo'; exit 1; }
+
+      - name: UI XSS sink scan
+        run: |
+          # Executable UI code (comments stripped) must contain no
+          # innerHTML / insertAdjacentHTML / document.write / inline handlers.
+          python - <<'EOF'
+          import re, sys
+          src = open("static/index.html").read()
+          stripped = re.sub(r"<!--.*?-->", "", src, flags=re.S)
+          stripped = re.sub(r"/\*.*?\*/", "", stripped, flags=re.S)
+          stripped = re.sub(r"//[^\n]*", "", stripped)
+          sinks = [s for s in ("innerHTML", "insertAdjacentHTML", "document.write")
+                   if s in stripped]
+          if sinks or re.search(r"\son(click|error|load|mouseover)\\s*=", src):
+              sys.exit(f"UNSAFE UI SINKS: {sinks or 'inline handlers'}")
+          print("UI scan clean: no unsafe sinks.")
+          EOF

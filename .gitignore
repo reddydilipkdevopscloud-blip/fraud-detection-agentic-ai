@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+.venv-studio/
+
+# Test and tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Build output
+dist/
+
+# Secrets and credentials
+.env
+.env.*
+*.token
+*.pem
+*.key
+secrets*.json
+
+# Local backups and data
+backups/
+data/
+artifacts/
+*.joblib
+*.pkl
+*.parquet
+
+# OS and editor files
+.DS_Store
+.idea/
+.vscode/

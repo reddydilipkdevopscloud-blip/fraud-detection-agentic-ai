@@ -1,0 +1,6 @@
+﻿{
+  "dependencies": ["."],
+  "graphs": {
+    "fraud_agent": "./agent_graph.py:build_agent_graph"
+  }
+}

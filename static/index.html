@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fraud Review Console</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; background: #f6f7f9; color: #1a1a2e; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem; }
+  textarea, input { width: 100%; padding: .5rem; margin: .25rem 0; box-sizing: border-box; }
+  button { padding: .6rem 1.2rem; margin-right: .5rem; border: 0; border-radius: 6px; color: #fff; cursor: pointer; }
+  button:hover { opacity: .9; }
+  .approve { background: #2e7d32; }
+  .reject { background: #c62828; }
+  .investigate { background: #ef6c00; }
+  .primary { background: #1565c0; }
+  .muted { color: #666; font-size: .9rem; }
+  pre { background: #f0f0f0; padding: .75rem; border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<h1>Fraud Review Console</h1>
+<p class="muted">Human-in-the-loop fraud review — analyze, pause, decide, resume. State persists in Lakebase PostgreSQL.</p>
+
+<div class="card">
+  <h2>1. Analyze transaction / question</h2>
+  <textarea id="question" rows="4">A transaction of 5000 is made using TRANSFER. The original balance is 10000 and the new balance is 5000. The destination balance changes from 2000 to 7000. Assess this transaction for potential fraud.</textarea>
+  <button id="btn-analyze" class="primary">Analyze</button>
+  <div id="analyzeResult"></div>
+</div>
+
+<div class="card">
+  <h2>2. Review case</h2>
+  <p class="muted">Start an analysis above, or load an existing review thread:</p>
+  <input id="threadId" placeholder="review thread id">
+  <button id="btn-load" class="primary">Load review</button>
+  <div id="reviewDetails"></div>
+  <h3>Decision</h3>
+  <textarea id="comments" rows="2" placeholder="Reviewer comments (optional)"></textarea>
+  <button id="btn-approve" class="approve">APPROVE</button>
+  <button id="btn-reject" class="reject">REJECT</button>
+  <button id="btn-investigate" class="investigate">INVESTIGATE</button>
+</div>
+
+<div class="card">
+  <h2>3. Final case summary</h2>
+  <div id="final"></div>
+</div>
+
+<script>
+/* Security: NO innerHTML anywhere. All dynamic content is rendered
+   via createElement/textContent, so user- or model-controlled strings
+   (questions, comments, thread IDs, answers, sources) can never
+   inject HTML or script into the page (XSS-safe by construction).
+   fetch() responses handle 401/403/404/409/5xx explicitly. */
+
+let currentThread = null;
+
+/* --- safe DOM helpers (no innerHTML) --- */
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;  // textContent: never parsed as HTML
+  return node;
+}
+
+function pre(value) {
+  // Render any value as JSON inside a <pre>; textContent is safe.
+  return el('pre', undefined, typeof value === 'string'
+    ? value : JSON.stringify(value, null, 2));
+}
+
+function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+/* --- API call wrapper with auth/expiry handling --- */
+
+async function apiFetch(url, options) {
+  const r = await fetch(url, options);
+  let body = null;
+  try { body = await r.json(); } catch (e) { body = null; }
+  if (r.status === 401) {
+    return { error: true, status: 401,
+      message: 'Session missing or expired — please reload the page to sign in again.' };
+  }
+  if (r.status === 403) {
+    return { error: true, status: 403,
+      message: 'You are not authorized to review fraud cases. Ask an administrator to add you to the reviewer allow-list.' };
+  }
+  if (r.status === 409) {
+    return { error: true, status: 409,
+      message: 'This review thread already has a recorded decision and cannot be decided again.' };
+  }
+  if (r.status === 404) {
+    return { error: true, status: 404,
+      message: 'Review thread not found.' };
+  }
+  if (r.status === 503) {
+    return { error: true, status: 503,
+      message: 'Reviewer authorization is not configured on the server. Contact an administrator.' };
+  }
+  if (!r.ok) {
+    return { error: true, status: r.status,
+      message: 'Request failed (HTTP ' + r.status + ').' };
+  }
+  return { error: false, status: r.status, body: body };
+}
+
+function showError(container, message, status) {
+  clear(container);
+  container.appendChild(el('p', 'muted', (status ? 'Error ' + status + ': ' : '') + message));
+}
+
+/* --- flows --- */
+
+async function analyze() {
+  const out = document.getElementById('analyzeResult');
+  const result = await apiFetch('/fraud/analyze', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({question: document.getElementById('question').value})
+  });
+  if (result.error) { showError(out, result.message, result.status); return; }
+  const j = result.body;
+  currentThread = j.thread_id;
+  document.getElementById('threadId').value = j.thread_id || '';
+  clear(out);
+  out.appendChild(pre({status: j.status, thread_id: j.thread_id}));
+  const final = document.getElementById('final');
+  if (j.review) { renderReview(j.review); }
+  else if (j.answer) { clear(final); final.appendChild(pre(j.answer)); }
+}
+
+function renderReview(rv) {
+  const p = rv.review_payload || rv;
+  const details = document.getElementById('reviewDetails');
+  clear(details);
+  details.appendChild(el('h3', undefined, 'Transaction'));
+  details.appendChild(pre(p.transaction || {}));
+  details.appendChild(el('h3', undefined, 'Model prediction'));
+  details.appendChild(pre(p.model_prediction || ''));
+  details.appendChild(el('h3', undefined, 'Evidence sources (RAG)'));
+  details.appendChild(pre((p.rag_findings || []).map(d => d.source)));
+  /* Phase 2A additive: investigation report (advisory context only —
+     the human decision remains authoritative). Rendered only when
+     present; legacy review payloads are unchanged. */
+  if (p.investigation) {
+    const inv = p.investigation;
+    details.appendChild(el('h3', undefined, 'Investigation report (advisory)'));
+    details.appendChild(pre({
+      recommended_action: inv.recommended_action,
+      confidence: inv.confidence,
+      degraded: inv.degraded,
+      retrieval_status: inv.retrieval_status,
+      prediction_status: inv.prediction_status,
+      model_prediction: inv.model_prediction,
+      risk_indicators: (inv.risk_indicators || []).map(
+        i => (i.indicator || '') + ' [' + (i.severity || '') + ']'),
+      evidence_sources: inv.evidence_sources,
+      missing_information: inv.missing_information
+    }));
+    details.appendChild(el('p', 'muted', 'Summary: ' + (inv.investigation_summary || '')));
+    details.appendChild(el('p', 'muted',
+      'A human decision is still required — this recommendation never auto-decides.'));
+  }
+  if (p.rag_status) {
+    details.appendChild(el('p', 'muted',
+      'Knowledge retrieval status: ' + p.rag_status +
+      (p.rag_status === 'error' ? ' (degraded: findings may be incomplete).' : '.')));
+  }
+  details.appendChild(el('p', 'muted', 'Status: paused for human review — a decision is required.'));
+}
+
+async function loadReview() {
+  const tid = document.getElementById('threadId').value.trim();
+  const details = document.getElementById('reviewDetails');
+  const result = await apiFetch('/fraud/review/' + encodeURIComponent(tid));
+  if (result.error) { showError(details, result.message, result.status); return; }
+  const j = result.body;
+  clear(details);
+  details.appendChild(pre(j));
+  if (j.thread_id) currentThread = tid;
+}
+
+async function decide(decision) {
+  if (!currentThread) { alert('Analyze a transaction or load a review thread first.'); return; }
+  const final = document.getElementById('final');
+  const result = await apiFetch('/fraud/review/' + encodeURIComponent(currentThread) + '/decision', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({decision: decision, comments: document.getElementById('comments').value})
+  });
+  if (result.error) { showError(final, result.message, result.status); return; }
+  const j = result.body;
+  clear(final);
+  const heading = el('p');
+  heading.appendChild(el('b', undefined, 'Decision: ' + j.human_decision));
+  final.appendChild(heading);
+  final.appendChild(pre(j.answer));
+  final.appendChild(el('p', 'muted', 'Sources: ' + (j.sources || []).join(', ')));
+}
+
+/* --- event wiring (no inline handlers: CSP-compatible) --- */
+document.getElementById('btn-analyze').addEventListener('click', analyze);
+document.getElementById('btn-load').addEventListener('click', loadReview);
+document.getElementById('btn-approve').addEventListener('click', function() { decide('APPROVE'); });
+document.getElementById('btn-reject').addEventListener('click', function() { decide('REJECT'); });
+document.getElementById('btn-investigate').addEventListener('click', function() { decide('INVESTIGATE'); });
+</script>
+</body>
+</html>
