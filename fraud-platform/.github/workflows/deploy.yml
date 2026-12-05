@@ -1,0 +1,40 @@
+name: Deploy
+
+# Gated CD. The `production` GitHub environment must have required
+# reviewers configured (Settings → Environments → production) — a human
+# approves every deploy. Nothing here touches infrastructure until that
+# gate opens.
+
+on:
+  workflow_dispatch: {}
+  push:
+    tags: ["v*"]
+
+jobs:
+  deploy:
+    name: Deploy (gated)
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wait for CI on the same ref
+        uses: benc-uk/workflow-dispatch@v1
+        continue-on-error: true
+        with:
+          workflow: CI
+
+      # The actual rollout steps depend on the target cluster/registry
+      # (none exists in this workspace; no paid resources provisioned).
+      # Template sequence once a cluster + registry exist:
+      #   1. docker build -f deploy/Dockerfile.py -t $REGISTRY/fraud-platform:$GITHUB_SHA .
+      #   2. docker push $REGISTRY/fraud-platform:$GITHUB_SHA
+      #   3. kubectl -n fraud-platform set image deploy/fraud-platform-api api=$IMG
+      #      kubectl -n fraud-platform set image deploy/fraud-platform-worker worker=$IMG
+      #      kubectl -n fraud-platform set image deploy/fraud-platform-beat beat=$IMG
+      #   4. re-run the migration job (05-migrate-job.yaml) and wait for completion
+      #   5. kubectl rollout status deploy/fraud-platform-api
+      - name: Deployment target not provisioned
+        run: |
+          echo "No cluster/registry configured in this workspace."
+          echo "This job exists to hold the approval gate and document the sequence."

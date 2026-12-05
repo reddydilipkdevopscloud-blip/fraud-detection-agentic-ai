@@ -1,0 +1,70 @@
+"""Alembic migration environment.
+
+The database URL comes from FRAUD_DATABASE_URL (the same variable the
+application uses); the value in alembic.ini is only a placeholder
+fallback. The model metadata is imported from src/ so autogenerate
+diffs stay in sync with entities.py.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from logging.config import fileConfig
+
+from alembic import context
+from sqlalchemy import create_engine, engine_from_config, pool
+
+config = context.config
+
+if config.config_file_name is not None:
+    fileConfig(config.config_file_name)
+
+# Make fraud_platform importable when alembic runs from the repo root.
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+from fraud_platform.models.entities import Base  # noqa: E402
+
+target_metadata = Base.metadata
+
+# The migration URL is the application URL (FRAUD_DATABASE_URL).
+# NOTE: it is used DIRECTLY (never written into the ini section) —
+# Lakebase usernames contain URL-encoded '@' (%40) which configparser's
+# interpolation would reject.
+db_url = os.environ.get("FRAUD_DATABASE_URL")
+
+
+def run_migrations_offline() -> None:
+    """Emit SQL to stdout without a live connection."""
+    context.configure(
+        url=db_url or config.get_main_option("sqlalchemy.url"),
+        target_metadata=target_metadata,
+        literal_binds=True,
+        dialect_opts={"paramstyle": "named"},
+    )
+    with context.begin_transaction():
+        context.run_migrations()
+
+
+def run_migrations_online() -> None:
+    """Run migrations against a live connection."""
+    if db_url:
+        # Build directly from the env var to avoid ini percent-escaping
+        # issues (Lakebase usernames contain '@').
+        connectable = create_engine(db_url, poolclass=pool.NullPool)
+    else:
+        connectable = engine_from_config(
+            config.get_section(config.config_ini_section, {}),
+            prefix="sqlalchemy.",
+            poolclass=pool.NullPool,
+        )
+    with connectable.connect() as connection:
+        context.configure(connection=connection, target_metadata=target_metadata)
+        with context.begin_transaction():
+            context.run_migrations()
+
+
+if context.is_offline_mode():
+    run_migrations_offline()
+else:
+    run_migrations_online()

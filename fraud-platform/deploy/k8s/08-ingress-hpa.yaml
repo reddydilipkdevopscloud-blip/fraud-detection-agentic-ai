@@ -1,0 +1,43 @@
+# Ingress (nginx class) — API + investigator console on one host.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fraud-platform
+  namespace: fraud-platform
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: fraud.example.com  # REPLACE with the real hostname
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: fraud-platform-api
+                port:
+                  number: 80
+---
+# Autoscale the API on CPU (requests-driven; add custom /metrics-based
+# scaling in Phase 11 once Prometheus metrics are live).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: fraud-platform-api
+  namespace: fraud-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: fraud-platform-api
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

@@ -1,0 +1,19 @@
+# Least-privilege service account. No cluster roles, no namespace
+# admin: the workloads need no Kubernetes API access at all (the HPA
+# controller, not the app, reads metrics).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fraud-platform
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+---
+# Automount of the SA token is unnecessary — disable at pod level in the
+# deployments (automountServiceAccountToken: false) for hardening.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fraud-platform-none
+  namespace: fraud-platform
+rules: []  # intentionally empty: workloads talk to Postgres/Redis/Databricks only

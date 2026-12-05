@@ -1,0 +1,17 @@
+# Prometheus scrape config for the fraud platform stack.
+# The api /metrics endpoint is exposed by Phase 11; until then this
+# target stays DOWN (visible in Prometheus UI) without harming anything.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: fraud-api
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["api:8000"]

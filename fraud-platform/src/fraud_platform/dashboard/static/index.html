@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fraud Investigator Console</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 2rem; background: #f6f7f9; color: #1a1a2e; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem; }
+  input, textarea { width: 100%; padding: .5rem; margin: .25rem 0; box-sizing: border-box; }
+  button { padding: .6rem 1.2rem; margin: .25rem .5rem .25rem 0; border: 0; border-radius: 6px; color: #fff; cursor: pointer; }
+  .approve { background: #2e7d32; }
+  .decline { background: #c62828; }
+  .escalate { background: #ef6c00; }
+  .primary { background: #1565c0; }
+  .muted { color: #666; font-size: .9rem; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: .4rem .6rem; border-bottom: 1px solid #eee; font-size: .92rem; }
+  th { background: #fafafa; }
+  pre { background: #f0f0f0; padding: .75rem; border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
+  .badge { display: inline-block; padding: .15rem .6rem; border-radius: 10px; color: #fff; font-size: .8rem; }
+  .b-clear { background: #2e7d32; } .b-investigate { background: #ef6c00; } .b-escalate { background: #c62828; } .b-none { background: #999; }
+</style>
+</head>
+<body>
+<h1>Fraud Investigator Console</h1>
+<p class="muted">Human-in-the-loop review: the AI recommendation is advisory — you decide. Humans retain final authority.</p>
+
+<div class="card">
+  <h2>Authentication</h2>
+  <input id="apiKey" type="password" placeholder="X-API-Key" autocomplete="off">
+  <button id="btn-auth" class="primary">Connect</button>
+  <span id="authMsg" class="muted"></span>
+</div>
+
+<div class="card">
+  <h2>1. Review queue</h2>
+  <button id="btn-queue" class="primary">Refresh queue</button>
+  <div id="queue"></div>
+</div>
+
+<div class="card">
+  <h2>2. Case detail</h2>
+  <input id="caseId" placeholder="investigation id (uuid)" autocomplete="off">
+  <button id="btn-load" class="primary">Load case</button>
+  <div id="caseDetails"></div>
+</div>
+
+<div class="card">
+  <h2>3. Your decision</h2>
+  <input id="reviewer" placeholder="your email (recorded in the audit trail)" autocomplete="off">
+  <textarea id="comments" rows="2" placeholder="comments (optional, recorded)"></textarea>
+  <button id="btn-approve" class="approve">APPROVE</button>
+  <button id="btn-decline" class="decline">DECLINE</button>
+  <button id="btn-escalate" class="escalate">ESCALATE</button>
+  <div id="decisionMsg"></div>
+</div>
+
+<div class="card">
+  <h2>4. Decision history</h2>
+  <button id="btn-history" class="primary">Refresh history</button>
+  <div id="history"></div>
+</div>
+
+<script>
+/* Security: NO innerHTML anywhere. All dynamic content renders via
+   createElement/textContent, so transaction fields, model predictions,
+   LLM reports, source names, reviewer comments — none can inject HTML
+   or script (XSS-safe by construction). API key lives in memory only. */
+
+let KEY = null;
+let CURRENT = null;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function clearNode(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+function pre(value) {
+  return el('pre', undefined, typeof value === 'string'
+    ? value : JSON.stringify(value, null, 2));
+}
+function badge(action) {
+  const cls = action === 'CLEAR' ? 'b-clear' : action === 'ESCALATE' ? 'b-escalate'
+            : action === 'INVESTIGATE' ? 'b-investigate' : 'b-none';
+  return el('span', 'badge ' + cls, action || '—');
+}
+
+async function api(path, options) {
+  const r = await fetch(path, Object.assign({ headers: { 'X-API-Key': KEY } }, options));
+  let body = null;
+  try { body = await r.json(); } catch (e) { body = null; }
+  if (r.status === 401 || r.status === 403) { return { error: 'Authentication failed — check your API key.' }; }
+  if (r.status === 503) { return { error: 'Authentication is not configured on the server.' }; }
+  if (!r.ok) { return { error: (body && body.detail) ? JSON.stringify(body.detail) : ('HTTP ' + r.status) };
+  }
+  return body;
+}
+
+function msg(node, text) {
+  clearNode(node);
+  node.appendChild(el('p', undefined, text));
+}
+
+async function connect() {
+  KEY = document.getElementById('apiKey').value.trim();
+  if (!KEY) { msg(document.getElementById('authMsg'), 'Enter an API key first.'); return; }
+  const out = await api('/v1/reviews');
+  const node = document.getElementById('authMsg');
+  clearNode(node);
+  if (out.error) { KEY = null; node.appendChild(el('p', undefined, out.error)); return; }
+  node.appendChild(el('p', undefined, 'Connected — ' + out.queue.length + ' case(s) awaiting review.'));
+  loadQueue();
+}
+
+async function loadQueue() {
+  const out = await api('/v1/reviews');
+  const node = document.getElementById('queue');
+  clearNode(node);
+  if (out.error) { node.appendChild(el('p', undefined, out.error)); return; }
+  if (!out.queue.length) { node.appendChild(el('p', 'muted', 'Queue is empty.')); return; }
+  const table = el('table');
+  const head = el('tr');
+  ['Case', 'Transaction', 'Type', 'Amount', 'Model', 'AI recommends'].forEach(function (h) {
+    head.appendChild(el('th', undefined, h));
+  });
+  table.appendChild(head);
+  out.queue.forEach(function (item) {
+    const tr = el('tr');
+    const open = el('button', 'primary', 'Open');
+    open.addEventListener('click', function () { loadCase(item.investigation_id); });
+    tr.appendChild(el('td')).appendChild(open);
+    tr.appendChild(el('td', undefined, item.transaction_id));
+    tr.appendChild(el('td', undefined, item.transaction_type));
+    tr.appendChild(el('td', undefined, String(item.amount)));
+    tr.appendChild(el('td', undefined, (item.risk_band || '—') + ' (' + item.fraud_probability + ')'));
+    const rec = el('td');
+    rec.appendChild(badge(item.recommended_action));
+    tr.appendChild(rec);
+    table.appendChild(tr);
+  });
+  node.appendChild(table);
+}
+
+async function loadCase(id) {
+  document.getElementById('caseId').value = id;
+  const out = await api('/v1/reviews/' + id);
+  const node = document.getElementById('caseDetails');
+  clearNode(node);
+  if (out.error) { node.appendChild(el('p', undefined, out.error)); return; }
+  CURRENT = out;
+  node.appendChild(el('h3', undefined, 'Investigation ' + out.investigation_id));
+  node.appendChild(el('p', undefined, 'Status: ' + out.status + ' · prediction: ' + out.prediction_status));
+  const tx = out.transaction || {};
+  node.appendChild(el('p', undefined, 'Transaction ' + (tx.transaction_id || '?') +
+    ' · ' + (tx.type || '?') + ' · amount ' + (tx.amount != null ? tx.amount : '?') +
+    ' · status ' + (tx.status || '?')));
+  if (out.decision) {
+    node.appendChild(el('p', undefined, 'Already decided: ' + out.decision.decision +
+      ' by ' + out.decision.reviewer + ' — duplicate decisions are rejected.'));
+  }
+  const rep = out.report;
+  if (rep) {
+    node.appendChild(el('h3', undefined, 'AI investigation report (advisory)'));
+    const line = el('p');
+    line.appendChild(document.createTextNode('Recommended action: '));
+    line.appendChild(badge(rep.recommended_action));
+    line.appendChild(document.createTextNode(' · requires human review: ' + rep.requires_human_review));
+    node.appendChild(line);
+    if (rep.summary) node.appendChild(pre(rep.summary));
+    if (rep.risk_indicators && rep.risk_indicators.length) {
+      node.appendChild(el('h4', undefined, 'Risk indicators'));
+      rep.risk_indicators.forEach(function (ri) {
+        node.appendChild(el('p', undefined, '• ' + ri.indicator + ' [' + ri.severity + '] ' + (ri.basis || '')));
+      });
+    }
+    if (rep.evidence_sources && rep.evidence_sources.length) {
+      node.appendChild(el('h4', undefined, 'Evidence sources'));
+      rep.evidence_sources.forEach(function (s) { node.appendChild(el('p', undefined, '• ' + s)); });
+    }
+    if (rep.supporting_evidence && rep.supporting_evidence.length) {
+      node.appendChild(el('h4', undefined, 'Cited evidence'));
+      rep.supporting_evidence.forEach(function (e) {
+        node.appendChild(el('p', undefined, '• [' + e.chunk_id + '] ' + (e.source || '') + ' — ' + (e.relevance || '')));
+      });
+    }
+    if (rep.confidence != null) node.appendChild(el('p', undefined, 'Confidence: ' + rep.confidence));
+  }
+  if (out.audit_trail && out.audit_trail.length) {
+    node.appendChild(el('h4', undefined, 'Audit trail'));
+    out.audit_trail.forEach(function (ev) {
+      node.appendChild(el('p', undefined, '• ' + ev.created_at + ' ' + ev.action + ' by ' + ev.actor));
+    });
+  }
+  if (out.status === 'AWAITING_REVIEW') {
+    node.appendChild(el('p', undefined, 'Record your decision in section 3 below.'));
+  }
+}
+
+async function decide(decision) {
+  if (!KEY) { msg(document.getElementById('decisionMsg'), 'Connect with an API key first.'); return; }
+  if (!CURRENT) { msg(document.getElementById('decisionMsg'), 'Load a case first.'); return; }
+  const reviewer = document.getElementById('reviewer').value.trim();
+  if (!reviewer) { msg(document.getElementById('decisionMsg'), 'Reviewer email is required (audit trail).'); return; }
+  const body = { decision: decision, reviewer: reviewer,
+    comments: document.getElementById('comments').value };
+  const out = await api('/v1/reviews/' + CURRENT.investigation_id + '/decision',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body) });
+  const node = document.getElementById('decisionMsg');
+  if (out.error) { msg(node, decision + ' rejected: ' + out.error); return; }
+  msg(node, 'Decision ' + out.decision + ' recorded — transaction is now ' +
+    (out.transaction_status || 'updated') + '.');
+  loadQueue(); loadCase(CURRENT.investigation_id); loadHistory();
+}
+
+async function loadHistory() {
+  const out = await api('/v1/reviews/history');
+  const node = document.getElementById('history');
+  clearNode(node);
+  if (out.error) { node.appendChild(el('p', undefined, out.error)); return; }
+  if (!out.history.length) { node.appendChild(el('p', 'muted', 'No decisions recorded yet.')); return; }
+  const table = el('table');
+  const head = el('tr');
+  ['When', 'Transaction', 'Decision', 'Reviewer', 'AI recommended'].forEach(function (h) {
+    head.appendChild(el('th', undefined, h));
+  });
+  table.appendChild(head);
+  out.history.forEach(function (item) {
+    const tr = el('tr');
+    tr.appendChild(el('td', undefined, item.decided_at || ''));
+    tr.appendChild(el('td', undefined, item.transaction_id));
+    tr.appendChild(el('td', undefined, item.decision));
+    tr.appendChild(el('td', undefined, item.reviewer));
+    tr.appendChild(el('td', undefined, item.ai_recommended || '—'));
+    table.appendChild(tr);
+  });
+  node.appendChild(table);
+}
+
+document.getElementById('btn-auth').addEventListener('click', connect);
+document.getElementById('btn-queue').addEventListener('click', loadQueue);
+document.getElementById('btn-load').addEventListener('click', function () {
+  loadCase(document.getElementById('caseId').value.trim());
+});
+document.getElementById('btn-approve').addEventListener('click', function () { decide('APPROVE'); });
+document.getElementById('btn-decline').addEventListener('click', function () { decide('DECLINE'); });
+document.getElementById('btn-escalate').addEventListener('click', function () { decide('ESCALATE'); });
+document.getElementById('btn-history').addEventListener('click', loadHistory);
+</script>
+</body>
+</html>

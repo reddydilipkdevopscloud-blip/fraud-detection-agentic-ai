@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Secrets — NEVER commit real credentials
+.env
+deploy/k8s/02-secrets.yaml
+
+# OS
+.DS_Store

@@ -1,0 +1,114 @@
+# Redis: the Celery broker AND result backend. The 01-configmap points
+# API/worker/beat at redis://redis:6379/{0,1} — this Service makes that
+# name resolvable in-namespace. The PVC is justified: appendonly AOF
+# keeps the broker queue and task results across pod restarts (matches
+# the compose deployment's `--appendonly yes` + redisdata volume).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: redis-data
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: redis
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-platform-redis
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: redis
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate  # single broker replica on a ReadWriteOnce volume
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: redis
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-platform
+        app.kubernetes.io/component: redis
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30  # let AOF fsync finish
+      containers:
+        - name: redis
+          image: redis:7-alpine  # pin a digest in CD
+          args: ["redis-server", "--appendonly", "yes"]
+          ports:
+            - containerPort: 6379
+              name: redis
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999  # `redis` user in the official image
+            allowPrivilegeEscalation: false
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: redis-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis  # must stay `redis` — 01-configmap broker/backend URLs use it
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: redis
+spec:
+  selector:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: redis
+  ports:
+    - port: 6379
+      targetPort: redis
+      name: redis
+---
+# Default-deny-ingress (07) blocks everything not explicitly allowed;
+# permit broker/backend traffic to Redis from this namespace's workloads only.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-redis-ingress
+  namespace: fraud-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: redis
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fraud-platform
+      ports:
+        - protocol: TCP
+          port: 6379

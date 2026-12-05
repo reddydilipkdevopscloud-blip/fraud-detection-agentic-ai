@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fraud-platform-config
+  namespace: fraud-platform
+data:
+  # Non-secret application configuration. Secrets live in
+  # 02-secrets.template.yaml (create a real Secret, never commit it).
+  FRAUD_ENVIRONMENT: "production"
+  FRAUD_LOG_LEVEL: "INFO"
+  FRAUD_SCORING_PROVIDER: "serving"
+  FRAUD_MODEL_SERVING_ENDPOINT: "fraud-detection-serving"
+  FRAUD_WORKER_MODE: "celery"
+  FRAUD_BROKER_URL: "redis://redis:6379/0"
+  FRAUD_RESULT_BACKEND: "redis://redis:6379/1"
+  FRAUD_TASK_DEFAULT_QUEUE: "fraud.transactions"
+  FRAUD_CHECKPOINT_BACKEND: "postgres"
+  FRAUD_RAG_INDEX_NAME: "fraud_detection.rag.fraud_detectionrag"
+  FRAUD_RAG_NUM_RESULTS: "5"
+  FRAUD_LLM_MODEL_ENDPOINT: "databricks-meta-llama-3-3-70b-instruct"
+  # Demo thresholds — every decision records policy_version for audit
+  FRAUD_POLICY_VERSION: "demo-v1"
+  FRAUD_LOW_RISK_MAX: "0.20"
+  FRAUD_MEDIUM_RISK_MAX: "0.60"
