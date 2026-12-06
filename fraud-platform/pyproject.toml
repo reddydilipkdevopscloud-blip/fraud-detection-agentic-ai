@@ -1,3 +1,12 @@
+[build-system]
+# Modern explicit backend; src-layout package discovery (works with
+# `pip install .` and `pip install -e .` on Python 3.12).
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
 [project]
 name = "fraud-platform"
 version = "0.2.0"
@@ -14,9 +23,9 @@ dependencies = [
     "httpx>=0.28",
     "celery[redis]>=5.4",  # [redis] extra: the redis broker/result transport
     "redis>=5.0",  # queue-depth gauge in api/metrics.py (LLEN)
-    "langgraph>=0.4",
+    "langgraph>=1.1,<2",  # 1.0.x breaks the invalid-decision re-prompt safety contract (verified 2026-12-06)
     "langgraph-checkpoint-postgres>=2.0",
-    "langchain-databricks>=0.1",
+    "databricks-langchain>=0.23,<0.24",  # validated Stack-A integration; langchain-databricks is frozen at langchain-core<0.4 and pulls mlflow→matplotlib
     "databricks-sdk>=0.118",
     "prometheus-client>=0.21",
 ]

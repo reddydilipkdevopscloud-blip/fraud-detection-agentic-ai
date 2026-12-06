@@ -14,10 +14,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # Dependencies first (layer cache: source changes don't bust deps).
-# A stub package makes the project installable before src is copied.
-COPY pyproject.toml alembic.ini ./
+# Exact pins from the PRODUCTION lockfile (runtime deps only — no dev
+# tools). See requirements-prod.txt header for regeneration. A stub
+# package makes the project installable before src is copied.
+COPY pyproject.toml alembic.ini requirements-prod.txt ./
 RUN mkdir -p src/fraud_platform && touch src/fraud_platform/__init__.py \
-    && pip install --no-cache-dir .
+    && pip install --no-cache-dir -r requirements-prod.txt
 
 # Application source (reinstall without deps to refresh the code)
 COPY src ./src

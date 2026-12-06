@@ -14,8 +14,16 @@ name: CI
 on:
   push:
     branches: [main]
+    # fraud-platform/ has its own CI (fraud-platform-ci.yml); do not run
+    # the agent-app pipeline for platform-only changes.
+    paths-ignore:
+      - "fraud-platform/**"
+      - ".github/workflows/fraud-platform-ci.yml"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "fraud-platform/**"
+      - ".github/workflows/fraud-platform-ci.yml"
   workflow_dispatch: {}
 
 permissions:

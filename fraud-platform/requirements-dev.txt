@@ -1,0 +1,26 @@
+# fraud-platform — DEVELOPMENT delta lock (install ON TOP of requirements-prod.txt).
+#
+# Generated: 2026-12-06 03:34 UTC with Python 3.12.3 as the set difference between the
+# full resolution (runtime + [dev]) and the runtime-only resolution:
+#   1) resolve runtime+dev:  pip install --dry-run --ignore-installed \
+#        --index-url https://pypi.org/simple --report full.json -e ".[dev]"
+#   2) resolve runtime:      ... --report prod.json -e .
+#   3) this file = full.json pins MINUS prod.json pins.
+# REGENERATE both files together after changing pyproject.toml; keep
+# requirements-prod.txt and this file consistent. Do not hand-edit.
+#
+# Complete development environment (mirrors the CI test job):
+#   pip install -r requirements-prod.txt -r requirements-dev.txt
+#   pip install -e . --no-deps
+#
+# 10 pinned distributions (dev tools + their transitive deps only):
+ast_serialize==0.13.1
+iniconfig==2.3.1
+librt==0.17.0
+mypy==2.4.1
+mypy_extensions==1.2.0
+pathspec==1.1.1
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
+ruff==0.17.6

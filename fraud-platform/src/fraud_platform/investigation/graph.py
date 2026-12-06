@@ -47,7 +47,9 @@ from .state import WorkflowState
 def _default_llm_factory() -> Any:
     """Llama 3.3 70B via ChatDatabricks (lazy import; live calls cost
 tokens — unit tests inject a fake and never touch this path)."""
-    from langchain_databricks import ChatDatabricks
+    from databricks_langchain import ChatDatabricks  # validated integration;
+    # do NOT use langchain_databricks — frozen at langchain-core<0.4, conflicts
+    # with langgraph>=1.1 (and drags mlflow→matplotlib into resolution)
 
     settings = get_settings()
     return ChatDatabricks(endpoint=settings.llm_model_endpoint)
