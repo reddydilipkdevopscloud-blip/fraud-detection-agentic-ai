@@ -4,7 +4,7 @@
 #
 # One image, several roles (api / worker / beat / one-shot migrate).
 # NOTE: this workspace tooling cannot author extension-less filenames,
-# so the Dockerfile is `deploy/Dockerfile.py` — rename to `Dockerfile`
+# so the Dockerfile is `deploy/Dockerfile` (renamed in Git from the authoring-tool name)
 # in the Git repo if you prefer (then update `dockerfile:` below).
 #
 # Graceful shutdown: stop_grace_period gives api/worker time to drain
@@ -15,7 +15,7 @@ name: fraud-platform
 x-app: &app
   build:
     context: ..
-    dockerfile: deploy/Dockerfile.py
+    dockerfile: deploy/Dockerfile
   image: fraud-platform:latest
   env_file: .env
   depends_on:

@@ -27,7 +27,7 @@ jobs:
       # The actual rollout steps depend on the target cluster/registry
       # (none exists in this workspace; no paid resources provisioned).
       # Template sequence once a cluster + registry exist:
-      #   1. docker build -f deploy/Dockerfile.py -t $REGISTRY/fraud-platform:$GITHUB_SHA .
+      #   1. docker build -f deploy/Dockerfile -t $REGISTRY/fraud-platform:$GITHUB_SHA .
       #   2. docker push $REGISTRY/fraud-platform:$GITHUB_SHA
       #   3. kubectl -n fraud-platform set image deploy/fraud-platform-api api=$IMG
       #      kubectl -n fraud-platform set image deploy/fraud-platform-worker worker=$IMG

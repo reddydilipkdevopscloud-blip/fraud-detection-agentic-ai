@@ -13,11 +13,55 @@ FRAUD_API_KEYS is a comma-separated list of ingestion API keys
 
 from __future__ import annotations
 
+import os
+import re
 from functools import lru_cache
+from pathlib import Path
 from typing import Annotated, List, Optional
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+# --- file-backed secrets (Kubernetes volume mounts) --------------------
+# Settings whose values may arrive via a mounted Secret file instead of
+# a direct environment variable. The DIRECT variable always wins; the
+# file is read ONLY when the direct variable is absent.
+FILE_BACKED_SETTINGS = {
+    "database_url": "FRAUD_DATABASE_URL_FILE",
+    "api_keys": "FRAUD_API_KEYS_FILE",
+    "reviewer_api_keys": "FRAUD_REVIEWER_API_KEYS_FILE",
+    "metrics_api_keys": "FRAUD_METRICS_API_KEYS_FILE",
+}
+
+
+def read_secret_file(path: str) -> str:
+    """Read one mounted secret file (stripped). Errors carry the file
+    path and OS reason ONLY — never the contents (they may be a full
+    database URL or credentials), and the value is never logged."""
+    try:
+        content = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise RuntimeError(f"secret file {path!r} cannot be read ({reason})") from exc
+    value = content.strip()
+    if not value:
+        raise RuntimeError(f"secret file {path!r} is empty")
+    return value
+
+
+def resolve_database_url() -> Optional[str]:
+    """Database URL resolution order: FRAUD_DATABASE_URL (direct,
+    preferred) then FRAUD_DATABASE_URL_FILE (mounted secret file).
+    Returns None when neither is configured — callers apply their own
+    fallbacks. The URL itself is never logged."""
+    direct = os.environ.get("FRAUD_DATABASE_URL")
+    if direct:
+        return direct
+    path = os.environ.get("FRAUD_DATABASE_URL_FILE")
+    if not path:
+        return None
+    return read_secret_file(path)
 
 
 class Settings(BaseSettings):
@@ -64,6 +108,68 @@ class Settings(BaseSettings):
     def auth_configured(self) -> bool:
         return bool(self.api_keys)
 
+    # --- reviewer-role authentication (fail-closed, separate from
+    # ingestion). Entries are "name:key" pairs — the name is the
+    # AUTHENTICATED audit identity (never request input) — or bare
+    # keys (generic identity "reviewer-client"). Never reuse an
+    # ingestion key here: the sets are disjoint by design.
+    reviewer_api_keys: Annotated[List[str], NoDecode] = Field(default_factory=list)
+
+    @field_validator("reviewer_api_keys", mode="before")
+    @classmethod
+    def _split_reviewer_csv(cls, value):
+        if isinstance(value, str):
+            return [k.strip() for k in value.split(",") if k.strip()]
+        return value
+
+    # --- /metrics scraper authentication (C2). Comma-separated
+    # keys for Prometheus (Authorization: Bearer or X-Metrics-Key).
+    # Unset means: open in development, 503 fail-closed in production.
+    metrics_api_keys: Annotated[List[str], NoDecode] = Field(default_factory=list)
+
+    @field_validator("metrics_api_keys", mode="before")
+    @classmethod
+    def _split_metrics_csv(cls, value):
+        if isinstance(value, str):
+            return [k.strip() for k in value.split(",") if k.strip()]
+        return value
+
+    @field_validator("reviewer_api_keys")
+    @classmethod
+    def _valid_reviewer_entries(cls, value):
+        """Named entries must carry a bounded, audit-safe identity:
+        free-text names would let a config value inject an arbitrary
+        audit actor. Bare entries (no colon) are keys with no name."""
+        for entry in value:
+            if ":" not in entry:
+                if not entry:
+                    raise ValueError("empty reviewer API key entry")
+                continue
+            name, _, key = entry.partition(":")
+            if not key:
+                raise ValueError("empty reviewer API key in FRAUD_REVIEWER_API_KEYS")
+            if not re.fullmatch(r"[A-Za-z0-9._@-]{1,64}", name):
+                raise ValueError(
+                    "reviewer identity must match [A-Za-z0-9._@-]{1,64}: "
+                    f"{name!r}"
+                )
+        return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def _load_file_backed_secrets(cls, values):
+        """Kubernetes volume-mounted secrets: when the direct env
+        variable is absent and a *_FILE variable is set, read the value
+        from the mounted file. Direct variables always take precedence
+        (FRAUD_X beats FRAUD_X_FILE); failures raise with the file path
+        only — never the contents."""
+        if not isinstance(values, dict):
+            return values
+        for field_name, env_name in FILE_BACKED_SETTINGS.items():
+            if values.get(field_name) is None and env_name in os.environ:
+                values[field_name] = read_secret_file(os.environ[env_name])
+        return values
+
     # --- fraud model scoring (Phase 4) -----------------------------------
     # mock | serving. The serving endpoint fraud-detection-serving was
     # deleted; serving mode fails closed (ScoringError) until it is
@@ -101,6 +207,22 @@ class Settings(BaseSettings):
     # worker-task retry budget for transient failures (DB down, etc.)
     task_max_retries: int = 3
 
+    # --- Redis read scaling (additive, HA initiative) --------------------
+    # Comma-separated READ-REPLICA URLs (FRAUD_REDIS_READ_URLS), used
+    # ONLY for safe reads: per-replica health probes now; read-heavy
+    # cache lookups later. The Celery broker/result-backend and every
+    # consistency-sensitive operation stay on broker_url (the PRIMARY)
+    # — replication is asynchronous, so read-after-write must never hit
+    # a replica. Empty (default): behavior is identical to before.
+    redis_read_urls: Annotated[List[str], NoDecode] = Field(default_factory=list)
+
+    @field_validator("redis_read_urls", mode="before")
+    @classmethod
+    def _split_redis_read_csv(cls, value):
+        if isinstance(value, str):
+            return [u.strip() for u in value.split(",") if u.strip()]
+        return value
+
     # --- investigation workflow (Phase 7) -------------------------------
     # Llama 3.3 70B via ChatDatabricks (live calls cost tokens; tests
     # inject a fake LLM and never touch this endpoint).
@@ -116,6 +238,31 @@ class Settings(BaseSettings):
     # served by the existing fraud-rag-vs-endpoint.
     rag_index_name: str = "fraud_detection.rag.fraud_detectionrag"
     rag_num_results: int = 5
+
+    # --- Kafka event-streaming layer (additive) ------------------------
+    # DISABLED by default: the platform runs unchanged with no broker.
+    # Enable only after an external broker is approved and reachable
+    # (Databricks Free Edition cannot host one — see
+    # docs/KAFKA-INTEGRATION.md).
+    kafka_enabled: bool = False
+    # Bootstrap servers of the EXTERNAL broker (required when enabled).
+    kafka_bootstrap_servers: str = ""
+    # Consumer group owning fraud.transactions.raw consumption.
+    kafka_group_id: str = "fraud-transaction-consumer"
+    # Reliability knobs (bounded retries, exponential backoff).
+    kafka_max_retries: int = 3
+    kafka_backoff_base_seconds: float = 0.2
+    kafka_poll_timeout_seconds: float = 1.0
+    kafka_batch_size: int = 100
+    # Consecutive durable-audit failures before the consumer stops
+    # (never a hot loop, never silently dropping events).
+    kafka_max_audit_failures: int = 5
+    # JSON file holding confluent-kafka client options (TLS/SASL),
+    # sourced from a secret scope or mounted secret — NEVER committed.
+    # Keys map 1:1 to client config, e.g. security.protocol,
+    # sasl.mechanisms, sasl.username, sasl.password. Contents are
+    # never logged.
+    kafka_security_config_file: Optional[str] = None
 
 
 @lru_cache

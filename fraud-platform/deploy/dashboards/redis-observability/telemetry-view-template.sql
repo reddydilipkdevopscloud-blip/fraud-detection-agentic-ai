@@ -1,0 +1,47 @@
+-- telemetry-view-template.sql — the OPERATOR-side telemetry contract.
+--
+-- The dashboard pack's datasets all read ONE view with this exact column
+-- contract (see widget-pack.json -> telemetry_contract):
+--   ts TIMESTAMP, series STRING, role STRING, target STRING, label STRING,
+--   value DOUBLE
+--
+-- The repo does NOT ship a Google-Managed-Prometheus -> Databricks sync job
+-- (this is the missing-instrumentation item flagged in the README): you map
+-- whatever your GMP export produces (BigQuery export table, Cloud Monitoring
+-- API pull job, ...) onto this shape. The template below assumes a typical
+-- long-format Prometheus export table and is a STARTING POINT — adapt the
+-- column names and role derivation to your actual export. Do not create the
+-- view until real samples flow into the source (verify with verify.sql).
+
+-- CREATE OR REPLACE VIEW <catalog>.<schema>.redis_telemetry AS
+-- SELECT
+--   CAST(source.`timestamp` AS TIMESTAMP)          AS `ts`,
+--   source.`metric_name`                           AS `series`,
+--   CASE
+--     WHEN source.`metric_name` LIKE 'redis_%'
+--      AND (labels['pod'] LIKE '%redis-primary-exporter%'
+--           OR labels['instance'] LIKE '%redis.fraud-platform%')
+--       THEN 'primary'
+--     WHEN source.`metric_name` LIKE 'redis_%'
+--       THEN 'replica'      -- replica sidecar exporters in the
+--                            -- fraud-platform-redis-replicas StatefulSet
+--     ELSE 'app'           -- fraud_* gauges from the API /metrics
+--   END                                           AS `role`,
+--   COALESCE(labels['pod'], labels['instance'], 'unknown') AS `target`,
+--   COALESCE(labels['cmd'], labels['queue'], labels['replica'],
+--            labels['broker'], '')                AS `label`,
+--   CAST(source.`value` AS DOUBLE)               AS `value`
+-- FROM <catalog>.<schema>.<your_gmp_export_long_format> AS source;
+
+-- Notes:
+-- * role MUST be derived from the exporter pod/instance labels: the primary
+--   exporter is the redis-primary-exporter Deployment (9121); replicas are
+--   the fraud-platform-redis-replicas StatefulSet sidecars. Getting this
+--   wrong merges primary and replica series — the pack's primary-vs-replica
+--   labels would then lie.
+-- * The app /metrics gauges (fraud_*) are scraped with the C2 metrics key
+--   (Bearer or X-Metrics-Key) — configure the scrape secret in your
+--   PodMonitoring/ScrapeConfig, not in this view.
+-- * Keep the view bounded: the pack queries filter to the last 24 hours, but
+--   the underlying sync job should keep only a rolling window (e.g. 7 days)
+--   so the view stays cheap.

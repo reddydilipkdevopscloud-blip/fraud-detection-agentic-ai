@@ -245,3 +245,230 @@ class TestRenderMetricsResilience:
 
         text = metrics.render_metrics(broken_factory)
         assert "fraud_investigations_awaiting_review" in text
+
+
+class TestMetricsAuth:
+    """C2: /metrics scraper authentication (Bearer or X-Metrics-Key).
+
+    All cases run on a throwaway database URL — the auth gate runs
+    BEFORE any rendering, and render_metrics degrades (never errors)
+    when the DB is unreachable, so a 200 proves the gate passed.
+    """
+
+    FAKE_URL = "postgresql+psycopg://nobody:nopass@localhost:5432/nodb"
+
+    @staticmethod
+    def _client(metrics_keys, environment="test"):
+        from fastapi.testclient import TestClient
+
+        from fraud_platform.api.app import create_app
+        from fraud_platform.common.config import Settings
+
+        app = create_app(
+            Settings(
+                database_url=TestMetricsAuth.FAKE_URL,
+                api_keys=["k1"],
+                metrics_api_keys=metrics_keys,
+                environment=environment,
+            )
+        )
+        return TestClient(app, raise_server_exceptions=False)
+
+    def test_keys_set_missing_credentials_401(self):
+        with self._client(["metrics-key-1"]) as client:
+            assert client.get("/metrics").status_code == 401
+            # Authorization header present but not Bearer -> still 401.
+            assert (
+                client.get("/metrics", headers={"Authorization": "Basic abc"}).status_code
+                == 401
+            )
+
+    def test_keys_set_wrong_key_403(self):
+        with self._client(["metrics-key-1"]) as client:
+            assert (
+                client.get(
+                    "/metrics", headers={"Authorization": "Bearer wrong"}
+                ).status_code
+                == 403
+            )
+            assert (
+                client.get("/metrics", headers={"X-Metrics-Key": "wrong"}).status_code
+                == 403
+            )
+
+    def test_keys_set_valid_bearer_200(self):
+        with self._client(["metrics-key-1"]) as client:
+            response = client.get(
+                "/metrics", headers={"Authorization": "Bearer metrics-key-1"}
+            )
+            assert response.status_code == 200
+            assert "text/plain" in response.headers["content-type"]
+
+    def test_keys_set_valid_header_200(self):
+        with self._client(["metrics-key-1"]) as client:
+            response = client.get(
+                "/metrics", headers={"X-Metrics-Key": "metrics-key-1"}
+            )
+            assert response.status_code == 200
+            assert "fraud_" in response.text
+
+    def test_keys_unset_open_in_development(self):
+        with self._client([], environment="development") as client:
+            assert client.get("/metrics").status_code == 200
+
+    def test_keys_unset_open_in_test(self):
+        # Matches the conftest app (environment="test"): existing
+        # metric-series tests keep working unchanged.
+        with self._client([], environment="test") as client:
+            assert client.get("/metrics").status_code == 200
+
+    def test_keys_unset_fail_closed_in_production(self):
+        with self._client([], environment="production") as client:
+            response = client.get("/metrics")
+            assert response.status_code == 503
+            assert "fail-closed" in response.json()["detail"]
+
+    def test_ingestion_key_is_not_a_metrics_key(self):
+        # Role separation: the ingestion key must not scrape metrics.
+        with self._client(["metrics-key-1"]) as client:
+            assert (
+                client.get(
+                    "/metrics", headers={"X-Metrics-Key": "k1"}
+                ).status_code
+                == 403
+            )
+
+
+class TestWorkerGauges:
+    """C3: outbox/worker pull-time gauges — exact values from seeded
+    rows plus label hygiene (bounded status enums, no ids as labels)."""
+
+    @staticmethod
+    def _seed(app):
+        from fraud_platform.models.entities import (
+            AuditEvent,
+            OutboxMessage,
+            TransactionRecord,
+        )
+
+        def txn(tid, status):
+            return TransactionRecord(
+                transaction_id=tid,
+                step=1,
+                type="TRANSFER",
+                amount=10.0,
+                oldbalance_org=20.0,
+                newbalance_orig=10.0,
+                oldbalance_dest=0.0,
+                newbalance_dest=10.0,
+                payload={"transaction_id": tid},
+                status=status,
+            )
+
+        t1 = txn("TX-C3-1", "RECEIVED")
+        t2 = txn("TX-C3-2", "DECLINED")
+        session = app.state.session_factory()
+        try:
+            session.add_all([t1, t2])
+            session.flush()
+            session.add_all(
+                [
+                    OutboxMessage(
+                        aggregate_id=t1.id,
+                        event_type="transaction.received",
+                        payload={"transaction_id": "TX-C3-1"},
+                        status="PENDING",
+                        attempts=0,
+                    ),
+                    OutboxMessage(
+                        aggregate_id=t1.id,
+                        event_type="transaction.received",
+                        payload={"transaction_id": "TX-C3-1"},
+                        status="PENDING",
+                        attempts=2,
+                    ),
+                    OutboxMessage(
+                        aggregate_id=t2.id,
+                        event_type="transaction.received",
+                        payload={"transaction_id": "TX-C3-2"},
+                        status="DISPATCHED",
+                    ),
+                    OutboxMessage(
+                        aggregate_id=t2.id,
+                        event_type="transaction.received",
+                        payload={"transaction_id": "TX-C3-2"},
+                        status="FAILED",
+                    ),
+                ]
+            )
+            session.add(
+                AuditEvent(
+                    entity_type="outbox",
+                    entity_id=t2.id,
+                    action="outbox.dead_lettered",
+                    actor="dispatcher",
+                    details={"transaction_id": "TX-C3-2"},
+                )
+            )
+            session.commit()
+        finally:
+            session.close()
+
+    def test_outbox_and_transaction_gauge_values(self, client, app, clean_db):
+        self._seed(app)
+        text = client.get("/metrics").text
+        assert (
+            _metric_value(text, 'fraud_outbox_messages{status="PENDING"}') == 2.0
+        )
+        assert (
+            _metric_value(text, 'fraud_outbox_messages{status="DISPATCHED"}') == 1.0
+        )
+        assert _metric_value(text, 'fraud_outbox_messages{status="FAILED"}') == 1.0
+        # exactly the one row with attempts > 0 and still PENDING
+        assert _metric_value(text, "fraud_outbox_retrying") == 1.0
+        assert _metric_value(text, "fraud_dead_letter_events") == 1.0
+        assert (
+            _metric_value(text, 'fraud_transactions_by_status{status="RECEIVED"}')
+            == 1.0
+        )
+        assert (
+            _metric_value(text, 'fraud_transactions_by_status{status="DECLINED"}')
+            == 1.0
+        )
+
+    def test_labels_are_bounded_statuses_not_ids(self, client, app, clean_db):
+        """Label hygiene: worker gauges label by bounded status enums only
+        — never by transaction ids (cardinality + no leakage)."""
+        self._seed(app)
+        text = client.get("/metrics").text
+        worker_series = [
+            line
+            for line in text.splitlines()
+            if line.startswith(
+                (
+                    "fraud_outbox_messages",
+                    "fraud_outbox_retrying",
+                    "fraud_dead_letter_events",
+                    "fraud_transactions_by_status",
+                )
+            )
+            and not line.startswith("#")
+        ]
+        assert worker_series, "worker gauge series missing"
+        for line in worker_series:
+            assert "TX-C3-" not in line, line  # no ids as labels
+            if "{" in line:
+                labels = line.split("{", 1)[1].split("}", 1)[0]
+                for item in labels.split(","):
+                    assert item.startswith("status="), line
+                    value = item.split("=", 1)[1].strip('"')
+                    assert value in {
+                        "PENDING",
+                        "DISPATCHED",
+                        "FAILED",
+                        "RECEIVED",
+                        "AUTO_CLEARED",
+                        "APPROVED",
+                        "DECLINED",
+                        "ESCALATED",
+                    }, line

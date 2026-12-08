@@ -1,0 +1,462 @@
+{
+  "datasets": [
+    {
+      "name": "rel_outbox_status",
+      "displayName": "Outbox by status",
+      "queryLines": [
+        "SELECT status AS status, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`outbox_messages` GROUP BY status\n"
+      ]
+    },
+    {
+      "name": "rel_outbox_attempts",
+      "displayName": "Outbox attempts by status",
+      "queryLines": [
+        "SELECT status AS status, avg(attempts) AS avg_attempts, max(attempts) AS max_attempts FROM `workspace`.`fraud_platform_dev`.`outbox_messages` GROUP BY status\n"
+      ]
+    },
+    {
+      "name": "rel_model_errors",
+      "displayName": "Model prediction outcomes by status and error class",
+      "queryLines": [
+        "SELECT status AS status, coalesce(error_class, 'none') AS error_class, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`model_predictions` GROUP BY status, error_class\n"
+      ]
+    },
+    {
+      "name": "rel_kafka_outcome",
+      "displayName": "Kafka events by outcome",
+      "queryLines": [
+        "SELECT outcome AS outcome, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`kafka_events` GROUP BY outcome\n"
+      ]
+    },
+    {
+      "name": "rel_dlq_reasons",
+      "displayName": "Kafka DLQ events by reason",
+      "queryLines": [
+        "SELECT coalesce(dlq_reason, 'unknown') AS dlq_reason, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`kafka_events` WHERE outcome = 'dlq' GROUP BY dlq_reason\n"
+      ]
+    },
+    {
+      "name": "rel_na_redis",
+      "displayName": "N/A note - Redis telemetry",
+      "queryLines": [
+        "SELECT 'Redis exporter telemetry is not collected in Databricks - operator binds the GMP mirror via the redis-observability widget pack - N/A' AS note, 0 AS n\n"
+      ]
+    },
+    {
+      "name": "rel_na_prometheus",
+      "displayName": "N/A note - Prometheus SLIs",
+      "queryLines": [
+        "SELECT 'Prometheus SLIs (API up, latency, 5xx, Celery queue depth) are not mirrored into Databricks - N/A' AS note, 0 AS n\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "reliability",
+      "displayName": "Platform Reliability and Observability (blue)",
+      "layout": [
+        {
+          "widget": {
+            "name": "rel_outbox_status_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "rel_outbox_status",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Outbox messages by status",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "status",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Messages",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "rel_outbox_attempts_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "rel_outbox_attempts",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "max_attempts",
+                      "expression": "`max_attempts`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Outbox max dispatch attempts by status",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "status",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "max_attempts",
+                  "displayName": "Max attempts",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "rel_model_errors_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "rel_model_errors",
+                  "fields": [
+                    {
+                      "name": "error_class",
+                      "expression": "`error_class`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Model prediction outcomes by error class",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "error_class",
+                  "displayName": "Error class",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Predictions",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "rel_kafka_outcome_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "rel_kafka_outcome",
+                  "fields": [
+                    {
+                      "name": "outcome",
+                      "expression": "`outcome`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Kafka events by outcome — N/A when Kafka disabled (dev by design)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "outcome",
+                  "displayName": "Outcome",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Events",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 4,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "rel_dlq_reasons_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "rel_dlq_reasons",
+                  "fields": [
+                    {
+                      "name": "dlq_reason",
+                      "expression": "`dlq_reason`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Kafka DLQ events by reason",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "dlq_reason",
+                  "displayName": "DLQ reason",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Events",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 8,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "rel_na_redis",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "rel_na_redis",
+                  "fields": [
+                    {
+                      "name": "note",
+                      "expression": "`note`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Redis telemetry — N/A (operator binds via redis-observability widget pack)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "note",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "n",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 8,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "rel_na_prometheus",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "rel_na_prometheus",
+                  "fields": [
+                    {
+                      "name": "note",
+                      "expression": "`note`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Prometheus SLIs — N/A (not mirrored into Databricks)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "note",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "n",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 12,
+            "width": 12,
+            "height": 3
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ]
+}

@@ -8,7 +8,7 @@
 # project itself). REGENERATE after changing runtime dependencies in
 # pyproject.toml; review the diff before committing. Do not hand-edit.
 #
-# Used by deploy/Dockerfile.py (production image installs ONLY this file).
+# Used by deploy/Dockerfile (production image installs ONLY this file).
 # Contains NO dev packages (pytest, ruff, mypy and their transitives live
 # in requirements-dev.txt). PyYAML appears here as a runtime transitive
 # (via the langchain/mlflow chain), not as a dev tool.

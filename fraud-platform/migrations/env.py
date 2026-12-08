@@ -1,9 +1,11 @@
 """Alembic migration environment.
 
-The database URL comes from FRAUD_DATABASE_URL (the same variable the
-application uses); the value in alembic.ini is only a placeholder
-fallback. The model metadata is imported from src/ so autogenerate
-diffs stay in sync with entities.py.
+The database URL comes from FRAUD_DATABASE_URL (direct, preferred) or —
+only when that variable is absent — FRAUD_DATABASE_URL_FILE (a mounted
+secret file, e.g. the Kubernetes volume mounts in deploy/k8s/gke/).
+The value in alembic.ini is only a placeholder fallback. The URL and
+its credentials are never logged. The model metadata is imported from
+src/ so autogenerate diffs stay in sync with entities.py.
 """
 
 from __future__ import annotations
@@ -23,15 +25,18 @@ if config.config_file_name is not None:
 # Make fraud_platform importable when alembic runs from the repo root.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from fraud_platform.common.config import resolve_database_url  # noqa: E402
 from fraud_platform.models.entities import Base  # noqa: E402
 
 target_metadata = Base.metadata
 
-# The migration URL is the application URL (FRAUD_DATABASE_URL).
+# The migration URL is the application URL: FRAUD_DATABASE_URL (direct,
+# preferred) or FRAUD_DATABASE_URL_FILE (mounted secret file; read only
+# when the direct variable is absent — see common/config.py).
 # NOTE: it is used DIRECTLY (never written into the ini section) —
 # Lakebase usernames contain URL-encoded '@' (%40) which configparser's
-# interpolation would reject.
-db_url = os.environ.get("FRAUD_DATABASE_URL")
+# interpolation would reject — and it is NEVER logged.
+db_url = resolve_database_url()
 
 
 def run_migrations_offline() -> None:

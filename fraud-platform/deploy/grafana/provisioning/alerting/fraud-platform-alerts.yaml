@@ -1,0 +1,263 @@
+# Grafana-managed alert rules for the fraud platform (import-ready).
+# NOTE: offline YAML-validated only — this file is loaded by Grafana at
+# startup (docker-compose mounts ./grafana/provisioning) and has NOT been
+# runtime-verified against a live Grafana instance in the dev workspace.
+# The authoritative alert evaluation lives in deploy/prometheus/alerts.yml
+# (Prometheus-native rules); these Grafana rules mirror the operator-facing
+# subset and require the datasource uid 'prometheus' set in
+# provisioning/datasources/prometheus.yml.
+# Honest-telemetry contract: rules over absent series (Kafka disabled, no
+# exporter) simply never fire — nothing is fabricated.
+
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: fraud-platform-sli
+    folder: Fraud Platform
+    interval: 30s
+    rules:
+      - uid: fraud-api-down
+        title: API down (scrape target)
+        condition: B
+        data:
+          - ref: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: up{job="fraud-api"}
+              instant: true
+              intervalMs: 30000
+              legendFormat: __auto
+              range: false
+          - ref: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [1]
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    params: []
+                    type: last
+                  type: threshold
+              expression: A
+              type: reduce
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: Prometheus cannot scrape the API /metrics endpoint for 5m (C2 key / container).
+        labels:
+          severity: critical
+
+      - uid: fraud-api-error-rate
+        title: API 5xx error rate above 5%
+        condition: B
+        data:
+          - ref: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: sum(rate(fraud_http_requests_total{status=~"5.."}[5m])) / sum(rate(fraud_http_requests_total[5m]))
+              instant: true
+              intervalMs: 30000
+              legendFormat: __auto
+              range: false
+          - ref: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [0.05]
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    params: []
+                    type: last
+                  type: threshold
+              expression: A
+              type: reduce
+        noDataState: NoData
+        execErrState: Error
+        for: 10m
+        annotations:
+          summary: 5xx share of API requests above 5% for 10m.
+        labels:
+          severity: critical
+
+      - uid: redis-exporter-down
+        title: Redis exporter target down
+        condition: B
+        data:
+          - ref: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: up{job="redis-exporters"}
+              instant: true
+              intervalMs: 30000
+              legendFormat: __auto
+              range: false
+          - ref: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [1]
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    params: []
+                    type: last
+                  type: threshold
+              expression: A
+              type: reduce
+        noDataState: NoData
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: Redis exporter scrape target DOWN (inactive when no exporter is deployed).
+        labels:
+          severity: warning
+
+      - uid: celery-queue-buildup
+        title: Celery queue buildup
+        condition: B
+        data:
+          - ref: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: max(fraud_celery_queue_depth)
+              instant: true
+              intervalMs: 30000
+              legendFormat: __auto
+              range: false
+          - ref: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [500]
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    params: []
+                    type: max
+                  type: threshold
+              expression: A
+              type: reduce
+        noDataState: NoData
+        execErrState: Error
+        for: 15m
+        annotations:
+          summary: Queue depth above 500 for 15m — worker throughput below enqueue rate.
+        labels:
+          severity: warning
+
+      - uid: kafka-dlq-spike
+        title: Kafka DLQ deliveries (15m)
+        condition: B
+        data:
+          - ref: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: increase(fraud_kafka_events{outcome="dlq"}[15m])
+              instant: true
+              intervalMs: 30000
+              legendFormat: __auto
+              range: false
+          - ref: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [0]
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    params: []
+                    type: last
+                  type: threshold
+              expression: A
+              type: reduce
+        noDataState: NoData
+        execErrState: Error
+        annotations:
+          summary: Events routed to the dead-letter queue (series present ONLY when Kafka is enabled against a real broker).
+        labels:
+          severity: warning
+
+      - uid: kafka-telemetry-stale
+        title: Kafka telemetry stale (>15m)
+        condition: B
+        data:
+          - ref: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: time() - fraud_kafka_last_consumed_unixtime
+              instant: true
+              intervalMs: 30000
+              legendFormat: __auto
+              range: false
+          - ref: B
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params: [900]
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params: [B]
+                  reducer:
+                    params: []
+                    type: last
+                  type: threshold
+              expression: A
+              type: reduce
+        noDataState: NoData
+        execErrState: Error
+        for: 15m
+        annotations:
+          summary: No Kafka event consumed for >15m (inactive when Kafka is disabled — gauge absent).
+        labels:
+          severity: warning

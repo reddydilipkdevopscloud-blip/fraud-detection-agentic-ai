@@ -162,6 +162,13 @@ class Decision(Base):
     decision: Mapped[str] = mapped_column(String(16), nullable=False)
     reviewer: Mapped[str] = mapped_column(String(255), nullable=False)
     comments: Mapped[Optional[str]] = mapped_column(Text)
+    # Serving-audit lifecycle (additive migration 0004): the
+    # authoritative TRANSACTION status transition this decision caused
+    # (e.g. UNDER_REVIEW -> DECLINED). The investigation-level
+    # transition (AWAITING_REVIEW -> COMPLETED) is in the paired
+    # investigation.decided audit event.
+    previous_status: Mapped[Optional[str]] = mapped_column(String(32))
+    new_status: Mapped[Optional[str]] = mapped_column(String(32))
     decided_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -192,11 +199,23 @@ class ModelPrediction(Base):
     Multiple rows per transaction are allowed (re-scores, provider
     switches); the newest is authoritative. provider is 'serving' or
     'mock' — mock results are always traceable as such; 'error' rows
-    record scoring failures with a bounded reason label."""
+    record scoring failures with a bounded reason label.
+
+    Serving-audit lifecycle: the inference REQUEST is durably recorded
+    (status='pending') BEFORE the provider call; the outcome — 'ok' or
+    'error' — is attached to the SAME row after the response. A crash
+    mid-scoring leaves the pending row as visible evidence of the
+    interrupted request (a re-drive then creates a new attempt row;
+    the interrupted one is kept as history). request_id identifies the
+    serving request; serving_endpoint/source_dataset record where it
+    was routed (NULL for the mock provider / plain API flow — never
+    fabricated). request_timestamp/response_timestamp bound the call.
+    """
 
     __tablename__ = "model_predictions"
     __table_args__ = (
         Index("ix_model_predictions_transaction", "transaction_id", "created_at"),
+        Index("ix_model_predictions_request_id", "request_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -215,6 +234,19 @@ class ModelPrediction(Base):
     latency_ms: Mapped[Optional[float]] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="ok")
     error_class: Mapped[Optional[str]] = mapped_column(String(64))
+    # Serving-audit fields (additive migration 0004; NULL on rows
+    # recorded before the pending-lifecycle change)
+    request_id: Mapped[Optional[str]] = mapped_column(String(64))
+    source_dataset: Mapped[Optional[str]] = mapped_column(String(64))
+    serving_endpoint: Mapped[Optional[str]] = mapped_column(String(128))
+    request_timestamp: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    response_timestamp: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )

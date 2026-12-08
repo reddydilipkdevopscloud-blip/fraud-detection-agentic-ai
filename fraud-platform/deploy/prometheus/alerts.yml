@@ -1,0 +1,106 @@
+# Prometheus alerting rules for the fraud platform stack.
+# HONEST-TELEMETRY CONTRACT: a rule over a series that does not exist in a
+# given environment simply never fires (stays inactive). Kafka/broker rules
+# activate only when the API actually exposes the series (Kafka enabled with
+# a real broker); exporter rules activate only when the exporter target
+# exists. No Alertmanager receiver is configured here — wiring notifications
+# is an operator decision (never invented).
+
+groups:
+  - name: fraud-platform-sli
+    interval: 30s
+    rules:
+      # --- API availability -------------------------------------------------
+      - alert: FraudApiDown
+        expr: up{job="fraud-api"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "fraud-api scrape target is DOWN"
+          description: "Prometheus cannot scrape the API /metrics endpoint for 5m — check the C2 metrics key (FRAUD_METRICS_API_KEY) and the api container."
+
+      - alert: FraudApiTargetAbsent
+        expr: absent(up{job="fraud-api"})
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "fraud-api target disappeared from Prometheus"
+          description: "No 'up' series for fraud-api for 10m — scrape config lost, job removed, or the api container is gone."
+
+      # --- API latency (p95 over the request-duration histogram) -----------
+      - alert: FraudApiLatencyP95High
+        expr: histogram_quantile(0.95, sum by (le) (rate(fraud_http_request_duration_seconds_bucket[5m]))) > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API p95 latency above 2s for 10m"
+
+      # --- API error rate (5xx share of requests) ---------------------------
+      - alert: FraudApiErrorRateHigh
+        expr: sum(rate(fraud_http_requests_total{status=~"5.."}[5m])) / sum(rate(fraud_http_requests_total[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API 5xx error rate above 5% for 10m"
+
+      # --- Redis availability (exporter scrape target) ----------------------
+      # Inactive until an exporter container actually exists (the compose
+      # stack runs none); on GKE the PodMonitoring handles discovery.
+      - alert: RedisExporterDown
+        expr: up{job="redis-exporters"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis exporter scrape target is DOWN"
+          description: "The redis-exporters target exists but cannot be scraped. With no exporter deployed there is no 'up' series at all and this rule stays inactive (honest N/A, not DOWN)."
+
+      # --- Prometheus target failures (any job, incl. prometheus itself) ---
+      - alert: ScrapeTargetDown
+        expr: up == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Prometheus target down: {{ $labels.job }}/{{ $labels.instance }}"
+
+      # --- Celery broker + queue buildup (API-exposed, real Redis LLEN) -----
+      - alert: CeleryBrokerDown
+        expr: fraud_broker_reachable == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Celery broker (primary Redis) unreachable"
+
+      - alert: CeleryQueueBuildup
+        expr: max(fraud_celery_queue_depth) > 500
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Celery queue depth above 500 for 15m"
+          description: "Worker throughput below enqueue rate — scale workers or investigate task failures."
+
+      # --- Kafka lag / DLQ failures (DB-side gauges; ONLY present when the
+      # consumer runs against a real broker — otherwise inactive) -----------
+      - alert: KafkaDlqSpike
+        expr: increase(fraud_kafka_events{outcome="dlq"}[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka DLQ deliveries in the last 15m"
+          description: "Consumer routed events to the dead-letter queue — inspect dlq_reason in kafka_events (retry exhaustion or non-retryable 4xx)."
+
+      - alert: KafkaTelemetryStale
+        expr: time() - fraud_kafka_last_consumed_unixtime > 900
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No Kafka event consumed for >15m"
+          description: "fraud_kafka_last_consumed_unixtime is stale — consumer stopped, broker unreachable, or genuinely no traffic (verify against real traffic before paging)."

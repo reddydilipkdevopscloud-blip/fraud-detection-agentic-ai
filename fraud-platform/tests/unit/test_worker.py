@@ -44,3 +44,17 @@ class TestWorkerSettings:
         assert s.dispatch_batch_size == 100
         assert s.dispatch_max_attempts == 5
         assert s.task_max_retries == 3
+
+
+class TestUuidNil:
+    def test_nil_uuid_is_rfc4122_nil(self):
+        # Dead-letter audit events for missing records must reference the
+        # true nil UUID — a random uuid4 fabricated non-existent entity ids.
+        import uuid
+
+        from fraud_platform.worker.tasks import uuid_nil
+
+        assert uuid_nil() == uuid.UUID("00000000-0000-0000-0000-000000000000")
+        assert uuid_nil().int == 0
+        # Deterministic across calls (uuid4 would differ every call).
+        assert uuid_nil() == uuid_nil()

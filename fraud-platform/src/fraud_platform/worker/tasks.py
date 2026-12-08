@@ -20,6 +20,8 @@ transaction stays RECEIVED so a re-drive can process it later.
 
 from __future__ import annotations
 
+import uuid
+
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
@@ -153,7 +155,8 @@ def dead_letter(transaction_id: str, reason: str, session_factory: sessionmaker)
     log_event("worker_dead_letter", status="error", transaction_id=transaction_id, reason=reason[:64])
 
 
-def uuid_nil():
-    import uuid
-
-    return uuid.uuid4()
+def uuid_nil() -> uuid.UUID:
+    """RFC 4122 nil UUID — the entity_id placeholder for dead-letter
+    audit events about records that never landed (a random uuid4 here
+    fabricated entity ids that match nothing in the database)."""
+    return uuid.UUID(int=0)

@@ -1,0 +1,555 @@
+{
+  "datasets": [
+    {
+      "name": "ing_tx_24h_total",
+      "displayName": "Transactions ingested (24h)",
+      "queryLines": [
+        "SELECT count(*) AS n FROM `workspace`.`fraud_platform_dev`.`transactions` WHERE created_at >= current_timestamp() - INTERVAL 24 HOURS\n"
+      ]
+    },
+    {
+      "name": "ing_tx_status_24h",
+      "displayName": "Transactions by status (24h)",
+      "queryLines": [
+        "SELECT status AS status, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`transactions` WHERE created_at >= current_timestamp() - INTERVAL 24 HOURS GROUP BY status\n"
+      ]
+    },
+    {
+      "name": "ing_outbox_status",
+      "displayName": "Outbox by status",
+      "queryLines": [
+        "SELECT status AS status, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`outbox_messages` GROUP BY status\n"
+      ]
+    },
+    {
+      "name": "ing_outbox_attempts",
+      "displayName": "Outbox attempts by status",
+      "queryLines": [
+        "SELECT status AS status, avg(attempts) AS avg_attempts, max(attempts) AS max_attempts FROM `workspace`.`fraud_platform_dev`.`outbox_messages` GROUP BY status\n"
+      ]
+    },
+    {
+      "name": "ing_kafka_outcome",
+      "displayName": "Kafka events by topic and outcome (24h)",
+      "queryLines": [
+        "SELECT topic AS topic, outcome AS outcome, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`kafka_events` WHERE created_at >= current_timestamp() - INTERVAL 24 HOURS GROUP BY topic, outcome\n"
+      ]
+    },
+    {
+      "name": "ing_dlq_hourly",
+      "displayName": "DLQ events per hour (24h)",
+      "queryLines": [
+        "SELECT date_trunc('hour', created_at) AS hour, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`kafka_events` WHERE outcome = 'dlq' AND created_at >= current_timestamp() - INTERVAL 24 HOURS GROUP BY 1\n"
+      ]
+    },
+    {
+      "name": "ing_dlq_total",
+      "displayName": "DLQ events (24h)",
+      "queryLines": [
+        "SELECT count(*) AS n FROM `workspace`.`fraud_platform_dev`.`kafka_events` WHERE outcome = 'dlq' AND created_at >= current_timestamp() - INTERVAL 24 HOURS\n"
+      ]
+    },
+    {
+      "name": "ing_na_prometheus",
+      "displayName": "N/A note - ingestion error gauge",
+      "queryLines": [
+        "SELECT 'Ingestion-error gauge (fraud_transactions_by_status deltas) is Prometheus-only and not mirrored into Databricks - N/A' AS note, 0 AS n\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "ingestion",
+      "displayName": "Ingestion Command Center (graphite)",
+      "layout": [
+        {
+          "widget": {
+            "name": "ing_tx_24h_counter",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ing_tx_24h_total",
+                  "fields": [
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Transactions ingested (24h)",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "n",
+                  "displayName": "Transactions"
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "ing_dlq_counter",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ing_dlq_total",
+                  "fields": [
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Kafka DLQ events (24h)",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "n",
+                  "displayName": "DLQ events"
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "ing_na_prometheus",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ing_na_prometheus",
+                  "fields": [
+                    {
+                      "name": "note",
+                      "expression": "`note`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Ingestion errors — N/A (Prometheus not mirrored)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "note",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "n",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "ing_tx_status_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ing_tx_status_24h",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Transactions by status (24h)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "status",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Transactions",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "ing_outbox_status_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ing_outbox_status",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Outbox messages by status",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "status",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Messages",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "ing_outbox_attempts_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ing_outbox_attempts",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "avg_attempts",
+                      "expression": "`avg_attempts`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Outbox avg dispatch attempts by status",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "status",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "avg_attempts",
+                  "displayName": "Avg attempts",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "ing_kafka_topic_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ing_kafka_outcome",
+                  "fields": [
+                    {
+                      "name": "topic",
+                      "expression": "`topic`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Kafka events by topic (24h) — N/A when Kafka disabled (dev by design)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "topic",
+                  "displayName": "Topic",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Events",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "ing_kafka_outcome_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ing_kafka_outcome",
+                  "fields": [
+                    {
+                      "name": "outcome",
+                      "expression": "`outcome`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Kafka events by outcome (24h) — ingested | duplicate | dlq",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "outcome",
+                  "displayName": "Outcome",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Events",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 11,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "ing_dlq_line",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ing_dlq_hourly",
+                  "fields": [
+                    {
+                      "name": "hour",
+                      "expression": "`hour`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "title": "DLQ events per hour (24h)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "hour",
+                  "displayName": "Hour (UTC)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "DLQ events",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 11,
+            "width": 6,
+            "height": 4
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ]
+}

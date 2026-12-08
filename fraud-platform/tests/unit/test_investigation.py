@@ -149,7 +149,15 @@ class TestWorkflowRun:
 
         graph.invoke(Command(resume={"decision": "MAYBE"}), config=cfg)
         snap = graph.get_state(cfg)
-        assert "human_approval" in snap.next  # re-prompted, still paused
+        # Re-prompted and still paused — never auto-decided. langgraph >= 1.0
+        # no longer lists a resumed node in snap.next; the pending interrupt
+        # (invalid_decision payload) lives on the task instead. Assert BOTH
+        # surfaces so the check holds on any langgraph version.
+        paused_at_approval = "human_approval" in snap.next or any(
+            t.name == "human_approval" and getattr(t, "interrupts", None)
+            for t in snap.tasks
+        )
+        assert paused_at_approval  # re-prompted, still paused
 
         # A valid decision after the re-prompt still completes
         state = graph.invoke(

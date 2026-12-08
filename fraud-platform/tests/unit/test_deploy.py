@@ -46,7 +46,7 @@ class TestCeleryEntrypoint:
 
 class TestDockerfile:
     def test_production_hardening(self):
-        text = (DEPLOY / "Dockerfile.py").read_text()
+        text = (DEPLOY / "Dockerfile").read_text()
         assert "FROM python:3.12-slim" in text
         assert "USER fraud" in text  # non-root runtime
         assert "HEALTHCHECK" in text
@@ -58,7 +58,7 @@ class TestDockerfile:
         """Every COPY source is relative to the compose build context
         (repo root, per the x-app anchor) — a missing path fails the
         docker build with an opaque error; catch it here instead."""
-        text = (DEPLOY / "Dockerfile.py").read_text()
+        text = (DEPLOY / "Dockerfile").read_text()
         sources = []
         for line in text.splitlines():
             if line.startswith("COPY "):
@@ -70,18 +70,18 @@ class TestDockerfile:
             assert (REPO / src).exists(), f"COPY source missing from build context: {src}"
 
         # compose runs from deploy/; every built service uses the repo
-        # root as context + deploy/Dockerfile.py as the dockerfile
+        # root as context + deploy/Dockerfile as the dockerfile
         import yaml
 
         compose = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text())
         build = compose["x-app"]["build"]
         assert build["context"] == ".."
-        assert build["dockerfile"] == "deploy/Dockerfile.py"
+        assert build["dockerfile"] == "deploy/Dockerfile"
         for name, svc in compose["services"].items():
             if "build" in svc:
                 assert svc["build"] == {
                     "context": "..",
-                    "dockerfile": "deploy/Dockerfile.py",
+                    "dockerfile": "deploy/Dockerfile",
                 }, name
 
 

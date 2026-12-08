@@ -1,0 +1,434 @@
+{
+  "datasets": [
+    {
+      "name": "exec_tx_total",
+      "displayName": "Transactions (total)",
+      "queryLines": [
+        "SELECT count(*) AS n FROM `workspace`.`fraud_platform_dev`.`transactions`\n"
+      ]
+    },
+    {
+      "name": "exec_tx_status",
+      "displayName": "Transactions by status",
+      "queryLines": [
+        "SELECT status AS status, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`transactions` GROUP BY status\n"
+      ]
+    },
+    {
+      "name": "exec_decisions",
+      "displayName": "Decisions by outcome",
+      "queryLines": [
+        "SELECT decision AS decision, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`decisions` GROUP BY decision\n"
+      ]
+    },
+    {
+      "name": "exec_investigations",
+      "displayName": "Investigations by status",
+      "queryLines": [
+        "SELECT status AS status, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`investigations` GROUP BY status\n"
+      ]
+    },
+    {
+      "name": "exec_model_label",
+      "displayName": "Model predictions by label",
+      "queryLines": [
+        "SELECT label AS label, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`model_predictions` GROUP BY label\n"
+      ]
+    },
+    {
+      "name": "exec_latency",
+      "displayName": "Average model scoring latency",
+      "queryLines": [
+        "SELECT avg(latency_ms) AS avg_latency_ms FROM `workspace`.`fraud_platform_dev`.`model_predictions`\n"
+      ]
+    },
+    {
+      "name": "exec_na_prometheus",
+      "displayName": "N/A note - Prometheus SLIs",
+      "queryLines": [
+        "SELECT 'Prometheus SLIs (HTTP latency, error rate) are not mirrored into Databricks - N/A, not instrumented here' AS note, 0 AS n\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "overview",
+      "displayName": "Executive Overview (violet)",
+      "layout": [
+        {
+          "widget": {
+            "name": "exec_total_tx",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "exec_tx_total",
+                  "fields": [
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Transactions ingested (all time)",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "n",
+                  "displayName": "Transactions"
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "exec_avg_latency",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "exec_latency",
+                  "fields": [
+                    {
+                      "name": "avg_latency_ms",
+                      "expression": "`avg_latency_ms`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Average model scoring latency (ms)",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "avg_latency_ms",
+                  "displayName": "Avg latency (ms)"
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "exec_na_prometheus",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "exec_na_prometheus",
+                  "fields": [
+                    {
+                      "name": "note",
+                      "expression": "`note`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "API latency / error SLIs — N/A (not instrumented in Databricks)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "note",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "n",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "exec_tx_status_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "exec_tx_status",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Transactions by status",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "status",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Transactions",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "exec_decisions_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "exec_decisions",
+                  "fields": [
+                    {
+                      "name": "decision",
+                      "expression": "`decision`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Human decisions by outcome",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "decision",
+                  "displayName": "Decision",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Decisions",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "exec_inv_status_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "exec_investigations",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Investigations by status",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "status",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Investigations",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "exec_model_label_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "exec_model_label",
+                  "fields": [
+                    {
+                      "name": "label",
+                      "expression": "`label`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Model predictions by label",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "label",
+                  "displayName": "Label",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Predictions",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 4
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ]
+}

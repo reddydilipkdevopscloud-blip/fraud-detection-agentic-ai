@@ -42,6 +42,39 @@ _DECISION_STATUS = {
 }
 
 
+def _cleanup_thread_checkpoints(session_factory: sessionmaker, thread_id: str) -> None:
+    """Best-effort removal of a COMPLETED thread's langgraph checkpoint
+    rows.
+
+    The decision is final (duplicate protection makes a second resume
+    impossible), so the thread's checkpoints are dead weight — without
+    this, every decided investigation leaks ~20 rows into the checkpoint
+    tables forever. Guarded with to_regclass so memory-backend
+    deployments and fresh databases no-op safely; a cleanup failure is
+    logged and never fails the already-committed decision.
+    """
+    from sqlalchemy import text
+
+    try:
+        with session_factory.begin() as session:
+            for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+                exists = session.execute(
+                    text("SELECT to_regclass(:t) IS NOT NULL"),
+                    {"t": f"public.{table}"},
+                ).scalar_one()
+                if exists:
+                    session.execute(
+                        text(f"DELETE FROM {table} WHERE thread_id = :tid"),  # noqa: S608
+                        {"tid": thread_id},
+                    )
+    except Exception as exc:  # never endangers the committed decision
+        log_event(
+            "investigation_checkpoint_cleanup",
+            status="error",
+            error=type(exc).__name__,
+        )
+
+
 @dataclass
 class InvestigationStats:
     claimed: int = 0
@@ -295,6 +328,15 @@ def resume_investigation(
             # The interrupt re-prompted (should not happen after validation).
             return {"outcome": "invalid_decision", "decision": decision}
 
+        # Serving-audit lifecycle: capture the authoritative status
+        # transition BEFORE mutating either row, so the Decision row
+        # and its audit event record previous -> new on both entities.
+        previous_investigation_status = row.status  # AWAITING_REVIEW
+        previous_transaction_status = (
+            record.status if record is not None else None
+        )
+        new_transaction_status = _DECISION_STATUS[decision]
+
         session.add(
             Decision(
                 investigation_id=row.id,
@@ -303,11 +345,13 @@ def resume_investigation(
                 reviewer=reviewer.strip(),
                 comments=comments[:2000] if comments else "",
                 decided_at=datetime.now(timezone.utc),
+                previous_status=previous_transaction_status,
+                new_status=new_transaction_status,
             )
         )
         row.status = "COMPLETED"
         if record is not None:
-            record.status = _DECISION_STATUS[decision]
+            record.status = new_transaction_status
         session.add(
             AuditEvent(
                 entity_type="investigation",
@@ -321,10 +365,16 @@ def resume_investigation(
                     "investigation_id": str(row.id),
                     "decision": decision,
                     "recommended_action": row.recommended_action,
+                    "previous_status": previous_investigation_status,
+                    "new_status": "COMPLETED",
                 },
             )
         )
         session.commit()
+        # The decision is committed and final: the thread can never be
+        # resumed again, so its checkpoints are cleaned up best-effort
+        # AFTER the commit — a cleanup failure can never endanger it.
+        _cleanup_thread_checkpoints(session_factory, thread_id)
         log_event(
             "investigation_decided",
             status="ok",

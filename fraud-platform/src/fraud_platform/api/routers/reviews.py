@@ -6,7 +6,7 @@ the interrupted LangGraph workflow with a human's APPROVE / DECLINE /
 ESCALATE choice. The AI recommendation is advisory; the recorded
 Decision row is always the human's.
 
-All routes are fail-closed behind the same X-API-Key auth as ingestion.
+All routes are fail-closed behind reviewer key authentication (FRAUD_REVIEWER_API_KEYS) — see C1 security hardening. Ingestion routes use a separate key set.
 Outcome→status mapping: decided 200 · duplicate/not_awaiting_review 409
 · invalid_decision/missing_reviewer 400 · unknown id 404.
 """
@@ -29,18 +29,21 @@ from ...models.entities import (
     Investigation,
     TransactionRecord,
 )
-from ..auth import require_api_key
+from ..auth import require_reviewer_key
 
 router = APIRouter(
     prefix="/v1/reviews",
     tags=["reviews"],
-    dependencies=[Depends(require_api_key)],
+    dependencies=[Depends(require_reviewer_key)],
 )
 
 
 class ReviewDecisionRequest(BaseModel):
     decision: str = Field(min_length=1, max_length=16)
-    reviewer: str = Field(min_length=1, max_length=255)
+    # Legacy compatibility field — ACCEPTED but IGNORED: the recorded
+    # reviewer/audit actor is the identity AUTHENTICATED from
+    # FRAUD_REVIEWER_API_KEYS, never request input.
+    reviewer: str = Field(default="", max_length=255)
     comments: str = Field(default="", max_length=2000)
 
 
@@ -218,10 +221,13 @@ def submit_decision(
     request: Request,
     investigation_id: str,
     body: ReviewDecisionRequest,
+    reviewer_id: str = Depends(require_reviewer_key),
 ):
     """Record a HUMAN decision and resume the workflow from its
-    checkpoint. Duplicate decisions are rejected with 409 (the first
-    decision stands — enforced in service + UNIQUE constraint)."""
+    checkpoint. The reviewer identity comes EXCLUSIVELY from the
+    authenticated reviewer key (body.reviewer is ignored — legacy).
+    Duplicate decisions are rejected with 409 (the first decision
+    stands — enforced in service + UNIQUE constraint)."""
     inv = _get_investigation(request, investigation_id)
 
     checkpointer = getattr(request.app.state, "review_checkpointer", None)
@@ -230,7 +236,7 @@ def submit_decision(
             request.app.state.session_factory,
             thread_id=inv.thread_id,
             decision=body.decision,
-            reviewer=body.reviewer,
+            reviewer=reviewer_id,
             comments=body.comments,
             checkpointer=checkpointer,
             settings=request.app.state.settings,

@@ -1,4 +1,8 @@
 # Testing — Fraud Detection Agent
+> **Scope note (repository consolidation, 2026-12):** this document covers the
+> **Agentic AI application** at the repository root (`fraud_agent`). The canonical
+> platform implementation lives in [fraud-platform/](fraud-platform/README.md); see the
+> repository [README.md](README.md) for the full map.
 
 ## Result (verified 2026-12-02)
 

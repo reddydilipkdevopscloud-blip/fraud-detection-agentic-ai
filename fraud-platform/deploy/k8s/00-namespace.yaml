@@ -4,3 +4,10 @@ metadata:
   name: fraud-platform
   labels:
     app.kubernetes.io/name: fraud-platform
+    # PREREQUISITE (Stage A): confirm whether this cluster's Istio runs in
+    # sidecar or ambient mode before applying. In sidecar mode this label
+    # injects the envoy sidecar into every pod in the namespace, which the
+    # Gateway/VirtualService routing in 10-istio-gateway.yaml relies on.
+    # In ambient mode remove this label: ambient captures traffic without
+    # per-pod sidecars.
+    istio-injection: enabled

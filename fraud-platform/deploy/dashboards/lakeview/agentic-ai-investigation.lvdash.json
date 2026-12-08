@@ -1,0 +1,434 @@
+{
+  "datasets": [
+    {
+      "name": "ag_inv_status",
+      "displayName": "Investigations by status",
+      "queryLines": [
+        "SELECT status AS status, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`investigations` GROUP BY status\n"
+      ]
+    },
+    {
+      "name": "ag_inv_total",
+      "displayName": "Investigations total",
+      "queryLines": [
+        "SELECT count(*) AS n FROM `workspace`.`fraud_platform_dev`.`investigations`\n"
+      ]
+    },
+    {
+      "name": "ag_review_total",
+      "displayName": "Investigations requiring human review",
+      "queryLines": [
+        "SELECT count(*) AS n FROM `workspace`.`fraud_platform_dev`.`investigations` WHERE requires_human_review\n"
+      ]
+    },
+    {
+      "name": "ag_duration",
+      "displayName": "Investigation duration by decision",
+      "queryLines": [
+        "SELECT d.decision AS decision, avg(unix_timestamp(d.decided_at) - unix_timestamp(i.created_at)) AS avg_seconds FROM `workspace`.`fraud_platform_dev`.`investigations` i JOIN `workspace`.`fraud_platform_dev`.`decisions` d ON d.investigation_id = i.id GROUP BY d.decision\n"
+      ]
+    },
+    {
+      "name": "ag_model_provider",
+      "displayName": "Model predictions by provider",
+      "queryLines": [
+        "SELECT provider AS provider, count(*) AS n FROM `workspace`.`fraud_platform_dev`.`model_predictions` GROUP BY provider\n"
+      ]
+    },
+    {
+      "name": "ag_model_latency",
+      "displayName": "Avg scoring latency by provider",
+      "queryLines": [
+        "SELECT provider AS provider, avg(latency_ms) AS avg_latency_ms FROM `workspace`.`fraud_platform_dev`.`model_predictions` GROUP BY provider\n"
+      ]
+    },
+    {
+      "name": "ag_na_langgraph",
+      "displayName": "N/A note - LangGraph executions",
+      "queryLines": [
+        "SELECT 'LangGraph execution metrics live in the SEPARATE databricks_postgres checkpoint DB and are never summed into business counts - N/A here' AS note, 0 AS n\n"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "agentic",
+      "displayName": "Agentic AI and Investigation (teal)",
+      "layout": [
+        {
+          "widget": {
+            "name": "ag_inv_total_counter",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ag_inv_total",
+                  "fields": [
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Investigations (total)",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "n",
+                  "displayName": "Investigations"
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "ag_review_counter",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ag_review_total",
+                  "fields": [
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Requiring human review",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "n",
+                  "displayName": "Investigations"
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 0,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "ag_na_langgraph",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ag_na_langgraph",
+                  "fields": [
+                    {
+                      "name": "note",
+                      "expression": "`note`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "LangGraph execution metrics — N/A (separate checkpoint DB, never summed)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "note",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "n",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 0,
+            "width": 6,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "ag_inv_status_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ag_inv_status",
+                  "fields": [
+                    {
+                      "name": "status",
+                      "expression": "`status`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Investigations by status",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "status",
+                  "displayName": "Status",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Investigations",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 3,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "ag_duration_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ag_duration",
+                  "fields": [
+                    {
+                      "name": "decision",
+                      "expression": "`decision`"
+                    },
+                    {
+                      "name": "avg_seconds",
+                      "expression": "`avg_seconds`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Investigation duration (created to decided, avg seconds)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "decision",
+                  "displayName": "Decision",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "avg_seconds",
+                  "displayName": "Avg seconds",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 3,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "ag_model_provider_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ag_model_provider",
+                  "fields": [
+                    {
+                      "name": "provider",
+                      "expression": "`provider`"
+                    },
+                    {
+                      "name": "n",
+                      "expression": "`n`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Model predictions by provider",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "provider",
+                  "displayName": "Provider",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "n",
+                  "displayName": "Predictions",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 7,
+            "width": 6,
+            "height": 4
+          }
+        },
+        {
+          "widget": {
+            "name": "ag_model_latency_bar",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "ag_model_latency",
+                  "fields": [
+                    {
+                      "name": "provider",
+                      "expression": "`provider`"
+                    },
+                    {
+                      "name": "avg_latency_ms",
+                      "expression": "`avg_latency_ms`"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Avg scoring latency by provider (ms)",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "provider",
+                  "displayName": "Provider",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                },
+                "y": {
+                  "fieldName": "avg_latency_ms",
+                  "displayName": "Avg latency (ms)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 7,
+            "width": 6,
+            "height": 4
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+# GMP scrape trigger for BOTH Redis metric sources (additive).
+#
+# Why this file exists (audit 2026-12-08): GMP does NOT act on
+# prometheus.io/* pod annotations — a PodMonitoring resource is the
+# actual scrape trigger, and none existed. This closes that gap for:
+#   * redis-primary-exporter pod   (component=redis-metrics, 33-)
+#   * redis-replica exporter sidecars (component=redis-replica, 32-)
+# Both expose the port named `metrics` (TCP 9121) with path /metrics.
+#
+# The companion NetworkPolicy 35- opens port 9121 to GMP's namespaces
+# only (default-deny otherwise blocks the scrape).
+#
+# Scope note: this scrapes the redis_exporter series only. The
+# application gauges (fraud_broker_reachable, fraud_celery_queue_depth,
+# fraud_redis_replica_reachable) are served by the API pods on :8000
+# under the C2 metrics key — scraping those via GMP needs a separate
+# decision about key injection into the scrape config (see the Redis
+# observability dashboard README, "app gauges").
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: redis-exporters
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: redis-metrics
+spec:
+  selector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [redis-metrics, redis-replica]
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 60s

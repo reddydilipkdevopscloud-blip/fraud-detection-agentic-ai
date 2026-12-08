@@ -1,4 +1,8 @@
 # Deployment — Databricks Apps (GUI, manual — no auto-deploy)
+> **Scope note (repository consolidation, 2026-12):** this document covers the
+> **Agentic AI application** at the repository root (`fraud_agent`). The canonical
+> platform implementation lives in [fraud-platform/](fraud-platform/README.md); see the
+> repository [README.md](README.md) for the full map.
 
 This project is prepared for deployment as a **Databricks App** but is
 NOT deployed automatically. Nothing in the repo creates, enables or
