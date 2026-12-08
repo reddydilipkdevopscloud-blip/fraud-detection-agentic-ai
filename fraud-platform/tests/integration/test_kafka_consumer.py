@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import threading
 
+import httpx
 import pytest
 
 from fraud_platform.kafka.audit import EventAudit, KafkaAuditError
@@ -98,20 +99,73 @@ def broker():
     return InMemoryTransport()
 
 
+class _TestClientBridgeTransport(httpx.BaseTransport):
+    """Sync httpx transport that bridges starlette's TestClient into the
+    sink's HTTP stack.
+
+    starlette 1.10's testclient binds httpx2 when it is installed
+    (`import httpx2 as httpx`), so a TestClient and its inner transport
+    produce httpx2 Response/stream objects. The sink builds a sync
+    `httpx.Client` on the platform's pinned httpx, which requires the
+    transport to return httpx responses carrying httpx sync byte
+    streams (httpx/_client.py asserts `isinstance(response.stream,
+    SyncByteStream)`) — an httpx2 stream can never satisfy that check
+    because the two distributions have parallel class hierarchies.
+
+    The bridge keeps the consumer's execution model intact: every
+    request is forwarded through the TestClient's public request API —
+    the real app, real lifespan, real POST /v1/transactions contract —
+    and the response is rebuilt on the httpx side with fully buffered
+    content, so client, transport, and response objects all come from
+    httpx.
+    """
+
+    def __init__(self, test_client):
+        self._test_client = test_client
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        response = self._test_client.request(
+            request.method,
+            str(request.url),
+            headers={
+                key: value
+                for key, value in request.headers.items()
+                if key.lower() not in {"host", "content-length"}
+            },
+            content=request.read(),
+            follow_redirects=False,
+        )
+        return httpx.Response(
+            response.status_code,
+            headers=dict(response.headers),
+            content=response.content,
+            request=request,
+        )
+
+
 @pytest.fixture()
 def sink(app):
-    # httpx >= 0.28: ASGITransport is async-only (no sync handle_request);
-    # TestClient's inner transport is the supported sync in-process ASGI
-    # transport. The client is held open for the whole test so the app
-    # LIFESPAN runs — app.state.session_factory is created there, and the
-    # ingest path fails without it. Lifespan teardown happens on exit.
+    # starlette's TestClient is the supported way to run the REAL app
+    # in-process; the client is held open for the whole test so the app
+    # LIFESPAN runs — app.state.session_factory is created there, and
+    # the ingest path fails without it. Lifespan teardown happens on
+    # exit.
+    #
+    # The TestClient's private inner transport is deliberately NOT
+    # injected into the sink: with httpx2 installed (starlette 1.10
+    # binds it preferentially, and the lockfile pins it), TestClient
+    # objects come from the httpx2 class hierarchy while the sink's
+    # client is genuine httpx — mixing the two violates httpx's
+    # sync-stream assertion in _send_single_request. The bridge above
+    # keeps client, transport, and response types consistent while
+    # every request still executes the real app.
     from fastapi.testclient import TestClient
 
     with TestClient(app) as client:
         yield HttpApiTransactionSink(
             "http://testserver",
             "test-api-key-1",
-            transport=client._transport,
+            transport=_TestClientBridgeTransport(client),
         )
 
 
@@ -150,6 +204,63 @@ def _transaction_count(session_factory, transaction_id):
         )
     finally:
         session.close()
+
+
+class TestSinkTransportContract:
+    """Regression coverage: the consumer's sink is a SYNC httpx.Client on
+    the platform's pinned httpx, so any transport the tests inject must
+    itself be an httpx BaseTransport and return httpx responses with
+    httpx sync byte streams — regardless of which httpx distribution
+    starlette's TestClient binds (httpx2 under the CI lockfile, httpx
+    fallback elsewhere). Violating this contract is exactly the
+    `assert isinstance(response.stream, SyncByteStream)` failure in
+    httpx/_client.py seen on CI with httpx 0.29 + httpx2 2.18 installed.
+    """
+
+    def test_bridge_transport_satisfies_sync_contract(self, app):
+        from fastapi.testclient import TestClient
+
+        with TestClient(app) as client:
+            bridge = _TestClientBridgeTransport(client)
+            assert isinstance(bridge, httpx.BaseTransport)
+
+            http = httpx.Client(
+                base_url="http://testserver",
+                headers={
+                    "X-API-Key": "test-api-key-1",
+                    "Content-Type": "application/json",
+                },
+                transport=bridge,
+            )
+            with http:
+                # The sink's exact call path: a sync httpx.Client posting
+                # through the injected transport — httpx itself raises
+                # the AssertionError if the stream contract is broken.
+                response = http.post(
+                    "/v1/transactions", json=_payload("TX-CONTRACT-1")
+                )
+            assert isinstance(response, httpx.Response)
+            assert isinstance(response.stream, httpx.SyncByteStream)
+            # Fresh ingest: 201 Created, duplicate=false — the endpoint's
+            # documented contract (replays answer 200 with duplicate=true).
+            assert response.status_code == 201
+            assert response.json()["duplicate"] is False
+
+    def test_sink_delivers_over_bridge_transport(self, sink, session_factory):
+        # Fresh ingest: 201 Created; the sink treats any 2xx as success.
+        result = sink.deliver(_payload("TX-CONTRACT-2"))
+        assert result.status_code == 201
+        assert result.duplicate is False
+        assert result.error is None
+        assert _transaction_count(session_factory, "TX-CONTRACT-2") == 1
+
+        # Re-delivering the same payload stays idempotent through the
+        # bridge: the endpoint replays with 200 + duplicate=true, and the
+        # row count must not change.
+        result2 = sink.deliver(_payload("TX-CONTRACT-2"))
+        assert result2.status_code == 200
+        assert result2.duplicate is True
+        assert _transaction_count(session_factory, "TX-CONTRACT-2") == 1
 
 
 class TestHappyPath:
