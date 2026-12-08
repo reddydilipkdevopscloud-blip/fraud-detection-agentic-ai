@@ -95,10 +95,9 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: ./fraud-platform
-          # The Dockerfile lives at fraud-platform/deploy/Dockerfile.py
-          # (authoring-tool path limitation; rename in Git if desired —
-          # update this line accordingly).
-          file: ./fraud-platform/deploy/Dockerfile.py
+          # The Dockerfile lives at fraud-platform/deploy/Dockerfile
+          # (renamed in Git from the authoring-tool name Dockerfile.py).
+          file: ./fraud-platform/deploy/Dockerfile
           push: false
           load: true
           tags: fraud-platform:ci

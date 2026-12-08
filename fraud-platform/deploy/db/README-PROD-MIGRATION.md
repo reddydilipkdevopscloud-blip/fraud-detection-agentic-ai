@@ -85,3 +85,14 @@ alembic downgrade 0002       # drops the 9 columns + index (additive-only,
   operator steps above.
 * If production's actual `alembic current` differs from `0002`, STOP
   and re-derive the lineage before applying anything.
+
+
+## Installed layout (2026-12-08, integration branch)
+
+The production variant is now INSTALLED in the active script directory as
+`migrations/versions/0004_serving_audit_lifecycle_prod.py` (single-head chain
+`0001 -> 0002 -> 0004_prod`), and the copy in `deploy/db/` is retained as the
+verbatim handover reference. A regression test enforces byte-identity between
+the two copies so they cannot drift. The migration has NOT been executed
+anywhere; running `alembic upgrade` remains an owner-approved, backup-first
+operation per this README.

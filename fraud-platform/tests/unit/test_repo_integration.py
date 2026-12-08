@@ -34,7 +34,7 @@ CANONICAL_FILES = [
     "alembic.ini",
     ".env.example",
     "deploy/.env.example",
-    "deploy/Dockerfile.py",
+    "deploy/Dockerfile",
     "deploy/docker-compose.yml",
     "deploy/prometheus/prometheus.yml",
     "deploy/prometheus/alerts.yml",

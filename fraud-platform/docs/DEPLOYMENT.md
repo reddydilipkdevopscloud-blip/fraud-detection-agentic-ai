@@ -14,7 +14,7 @@ rest), api (uvicorn :8000), worker (celery --concurrency=2), beat
 (:3000, dashboard auto-provisioned). Graceful shutdown windows 30s;
 healthchecks on postgres/redis/api/worker/prometheus.
 
-NOTE: the Dockerfile is `deploy/Dockerfile.py` (this workspace tooling
+NOTE: the Dockerfile is `deploy/Dockerfile` (this workspace tooling
 cannot author extension-less filenames); rename to `Dockerfile` in Git
 if preferred and update compose + CI.
 

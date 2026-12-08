@@ -114,6 +114,6 @@ See docs/ for the full picture: [ARCHITECTURE](docs/ARCHITECTURE.md) ·
 [SECURITY](docs/SECURITY.md) · [OPERATIONS](docs/OPERATIONS.md) ·
 [WINDOWS-RUNBOOK](docs/WINDOWS-RUNBOOK.md) (first local startup) ·
 [RECOVERY](docs/RECOVERY.md) (workspace-independent recovery) ·
-DATABRICKS-LIVE-INTEGRATIONS (doc pending import approval on this branch)
+[DATABRICKS-LIVE-INTEGRATIONS](docs/DATABRICKS-LIVE-INTEGRATIONS.md)
 (approval-gated activation) ·
 [IMPLEMENTATION_TRACKER](IMPLEMENTATION_TRACKER.md)

@@ -56,9 +56,9 @@ jobs:
       - uses: docker/build-push-action@v6
         with:
           context: .
-          # NOTE: rename deploy/Dockerfile.py to deploy/Dockerfile in Git
+          # NOTE: the Dockerfile is deploy/Dockerfile (renamed in Git
           # if desired — update here accordingly.
-          file: deploy/Dockerfile.py
+          file: deploy/Dockerfile
           push: false
           load: true
           tags: fraud-platform:ci

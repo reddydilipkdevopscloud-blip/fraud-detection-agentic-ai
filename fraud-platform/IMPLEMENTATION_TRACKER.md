@@ -1794,3 +1794,31 @@ pre-existing `workspace.fraud_detection` untouched):
   integrity, placeholder-only env templates.
 - Untouched: agent code, both lockfiles, protected k8s files (Stage A edits
   remain uncommitted and separate), migrations, production resources.
+
+
+---
+
+## 2026-12-08 — Conflict resolutions C3–C6 + Stage A repair (integration branch)
+
+- **C3 RESOLVED — renamed**: `deploy/Dockerfile.py` → `deploy/Dockerfile`
+  (git mv). Updated references: root fraud-platform-ci.yml, inner
+  ci.yml/deploy.yml comments, docker-compose.yml, docs/DEPLOYMENT.md,
+  requirements-prod.txt header, test_deploy.py, test_repo_integration.py.
+  Historical mentions in IMPLEMENTATION_TRACKER.md and
+  docs/FINAL_INTEGRATION_ACCEPTANCE_REPORT.md deliberately left as records.
+- **C4 RESOLVED — imported**: docs/DASHBOARD-REDESIGN-AUDIT.md (15,159 B)
+  and docs/DATABRICKS-LIVE-INTEGRATIONS.md (4,584 B) imported verbatim from
+  the verified transfer package (secret-pattern scan clean); platform README
+  DATABRICKS-LIVE-INTEGRATIONS link restored.
+- **C5 RESOLVED — validated + documented**: orchestration fragment, Grafana
+  alert rules + dashboard, Prometheus alert rules parse-validated (new
+  tests); Lakeview dev-catalog binding (workspace.fraud_platform_dev.*)
+  pinned by test as the deliberate deferred state — rebinding to
+  fraud_detection stays an operator action; production dashboard
+  identities untouched.
+- **C6 RESOLVED — layout installed**: 0004_prod variant installed at
+  migrations/versions/0004_serving_audit_lifecycle_prod.py (single-head
+  chain 0001 → 0002 → 0004_prod; verified revision ids); deploy/db copy
+  retained byte-identical (test-enforced); README-PROD-MIGRATION.md updated
+  with installed-layout note. NO MIGRATION EXECUTED.
+- New regression suite: tests/unit/test_conflict_resolutions.py (6 tests).

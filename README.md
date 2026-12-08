@@ -102,7 +102,7 @@ without re-validating both suites.
   secret/XSS scans. Ignores `fraud-platform/**`.
 * `fraud-platform-ci.yml` — platform pipeline (canonical): ruff, full test
   suite against an isolated PostgreSQL 16 service, Docker build + import
-  smoke (uses `deploy/Dockerfile.py`), and pip-audit on both lockfiles.
+  smoke (uses `deploy/Dockerfile`), and pip-audit on both lockfiles.
 * Neither workflow ever deploys. The only deploy workflow (`deploy.yml`)
   is `workflow_dispatch`-only against the `production` environment with
   required reviewers — manual gating by design. No automatic production
@@ -119,21 +119,36 @@ without re-validating both suites.
   imported as notebooks per each pipeline's acceptance doc (widgets set
   per environment). No migration runs without separate approval.
 
-## Pending decisions (Dec 2026 integration branch)
+## Integration status and deferred items
 
-1. `deploy/Dockerfile.py` filename (rename policy pending approval; CI and
-   compose reference the current name).
-2. Alembic `0004_prod` adoption into `migrations/versions/` at migration
-   time (production chain currently ends at `0002`; migrations are never
-   auto-run).
-3. Two REQUIRES_REVIEW docs not yet imported (DASHBOARD-REDESIGN-AUDIT,
-   DATABRICKS-LIVE-INTEGRATIONS).
-4. Lakeview dashboard definitions still reference the development catalog
+**Resolved on this branch** (see commit history):
+
+1. **C3 — Dockerfile name**: `deploy/Dockerfile.py` renamed to
+   `deploy/Dockerfile`; every CI, compose, docs and test reference updated
+   (enforced by `tests/unit/test_conflict_resolutions.py`).
+2. **C4 — review documents**: both previously REQUIRES_REVIEW documents
+   imported verbatim — `docs/DASHBOARD-REDESIGN-AUDIT.md` (read-only
+   dashboard audit + import/rollback procedure) and
+   `docs/DATABRICKS-LIVE-INTEGRATIONS.md` (approval-gated activation
+   checklist).
+3. **C6 — migration layout**: `migrations/versions/` now carries the
+   single-head production chain `0001 -> 0002 -> 0004_prod`; the
+   `deploy/db/` handover copy is retained byte-identical (test-enforced).
+   **No migration has been executed** — any upgrade run is an
+   owner-approved, backup-first operation.
+4. **Stage A Kubernetes remediation**: repaired and committed (YAML
+   indentation + field-name fixes in `03-api-deployment.yaml`; the
+   `00-namespace.yaml` Istio label) — see the commit message for details.
+
+**Deferred (operator decisions, not code)**:
+
+1. Lakeview dashboard definitions still reference the development catalog
    (`workspace.fraud_platform_dev.*`) — rebind to `fraud_detection` before
-   importing as NEW dashboards; the four existing production dashboards
-   are never overwritten.
-5. Databricks orchestration fragment (`deploy/databricks/orchestration/`)
-   awaits the approved bundle merge.
-6. Stage A Kubernetes remediation edits (`00-namespace.yaml`,
-   `03-api-deployment.yaml`) remain deliberately uncommitted and separate
-   from this branch.
+   importing as NEW dashboards; never overwrite the four existing production
+   dashboard identities (see `fraud-platform/docs/DASHBOARD-REDESIGN-AUDIT.md`).
+2. The Databricks orchestration fragment
+   (`fraud-platform/deploy/databricks/orchestration/`) awaits the approved
+   bundle merge.
+3. Live Databricks integrations (serving endpoint, Vector Search) remain
+   approval-gated per
+   `fraud-platform/docs/DATABRICKS-LIVE-INTEGRATIONS.md`.
