@@ -24,9 +24,15 @@ spec:
       serviceAccountName: fraud-platform
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30  # drain in-flight requests
+      # keep the 2 api replicas across availability zones (audit G-cluster)
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app.kubernetes.io/name: fraud-platform, app.kubernetes.io/component: api } }
       containers:
         - name: api
-          image: fraud-platform:latest  # set the tagged digest in CD
+          image: fraud-platform:latest  # kustomize overrides with the pinned digest in CH
           ports:
             - containerPort: 8000
               name: http
@@ -41,11 +47,15 @@ spec:
             periodSeconds: 15
             timeoutSeconds: 5
             failureThreshold: 3
-          readinessProbe:
+          startupProbe:
             httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 30  # up to 150s for slow cold starts
+          readinessProbe:
+            httpGet: { path: /ready, port: http }  # dependency-aware ready check (audit G5)
             initialDelaySeconds: 5
             periodSeconds: 10
-            timeoutSeconds: 3
+            timeoutSeconds: 5
             failureThreshold: 3
           resources:
             requests: { cpu: 250m, memory: 512Mi }
@@ -54,7 +64,15 @@ spec:
             runAsNonRoot: true
             runAsUser: 10001
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: false  # alembic + logs need tmpfs-free writes
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            readOnlyRootFilesystem: true  # writable scratch moved to the tmpfs below
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service
