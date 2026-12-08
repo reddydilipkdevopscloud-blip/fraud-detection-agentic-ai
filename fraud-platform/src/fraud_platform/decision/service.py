@@ -22,9 +22,12 @@ from sqlalchemy.orm import Session
 
 from ..common.logging import log_event
 from ..models.entities import AuditEvent, TransactionRecord
-from ..scoring import save_prediction
 from ..scoring.base import ModelProvider, ScoringError
-from ..scoring.store import save_failed_score
+from ..scoring.store import (
+    finalize_failed_score,
+    finalize_prediction,
+    save_pending_score,
+)
 from .engine import AUTO_CLEAR, INVESTIGATE, Decision, decide
 from .policy import RiskPolicy
 
@@ -42,15 +45,39 @@ def score_and_decide(
     provider: ModelProvider,
     policy: RiskPolicy,
 ) -> tuple[Decision, str]:
-    """Score, decide and persist. Returns (decision, new_status)."""
+    """Score, decide and persist. Returns (decision, new_status).
+
+    Serving-audit lifecycle: the inference REQUEST is durably recorded
+    (status='pending' — request_id, endpoint, timestamps, features) and
+    COMMITTED before the provider is called, so a crash mid-scoring
+    leaves visible evidence instead of a silent gap. The outcome
+    ('ok' | 'error') is attached to that SAME row after the response;
+    a later LangGraph/worker failure can never erase the inference
+    record, and the decision can never be recorded without one.
+    """
     scoring_error: str | None = None
     score = None
+    pending = save_pending_score(
+        session,
+        record,
+        # Defensive getattr: injected test/outage providers may lack
+        # the attribute; the audit write must never crash on it.
+        provider_name=getattr(provider, "name", None) or "unknown",
+        serving_endpoint=getattr(provider, "endpoint_name", None),
+        source_dataset=record.payload.get("source_dataset"),
+    )
+    # Durable request record BEFORE the call — if this commit fails, the
+    # exception propagates (never silent) and the transaction stays
+    # RECEIVED for a re-drive.
+    session.commit()
     try:
         score = provider.score(record.payload)
-        save_prediction(session, record, score)
+        finalize_prediction(pending, score)
+        if score.probability is not None:
+            record.fraud_probability = score.probability
     except ScoringError as exc:
         scoring_error = exc.reason
-        save_failed_score(session, record, exc.reason)
+        finalize_failed_score(pending, exc.reason)
 
     decision = decide(score, policy, scoring_error=scoring_error)
     status = _ACTION_STATUS[decision.action]

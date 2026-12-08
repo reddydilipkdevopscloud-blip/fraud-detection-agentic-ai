@@ -91,7 +91,9 @@ alembic downgrade 0002       # drops the 9 columns + index (additive-only,
 
 The production variant is now INSTALLED in the active script directory as
 `migrations/versions/0004_serving_audit_lifecycle_prod.py` (single-head chain
-`0001 -> 0002 -> 0004_prod`), and the copy in `deploy/db/` is retained as the
+`0001 -> 0002 -> 0004_prod -> 0005_kafka_events`, where 0005_kafka_events
+imports the dev kafka_events consumer-audit table verbatim, re-pointed to
+descend from 0004_prod), and the copy in `deploy/db/` is retained as the
 verbatim handover reference. A regression test enforces byte-identity between
 the two copies so they cannot drift. The migration has NOT been executed
 anywhere; running `alembic upgrade` remains an owner-approved, backup-first

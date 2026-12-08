@@ -8,16 +8,17 @@ instance via create_app(Settings(...)) with an injected database.
 
 from __future__ import annotations
 
+import hmac
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 
 from ..common import logging as flog
 from ..common.config import Settings, get_settings
 from ..common.db import build_engine, build_session_factory
 from . import metrics
-from .routers import health, reviews, transactions
+from .routers import health, monitor, reviews, transactions
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -106,21 +107,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(transactions.router)
     app.include_router(reviews.router)
+    app.include_router(monitor.router)
 
-    # Prometheus exposition (Phase 11). Internal endpoint: the K8s
-    # NetworkPolicy / ingress controls external reachability; it is NOT
-    # behind the ingestion API key by design (scrapers authenticate by
-    # network position, not headers).
+    # Prometheus exposition (Phase 11). Internal endpoint — but C2
+    # hardens it: when FRAUD_METRICS_API_KEYS is set, scrapers must
+    # authenticate (Authorization: Bearer <key> or X-Metrics-Key), so a
+    # NetworkPolicy gap alone never exposes the metrics. Unset keys:
+    # open in development (local scrapers), 503 fail-closed in production.
     @app.get("/metrics", include_in_schema=False)
-    def prometheus_metrics() -> Response:
+    def prometheus_metrics(
+        authorization: str | None = Header(default=None),
+        x_metrics_key: str | None = Header(default=None, alias="X-Metrics-Key"),
+    ) -> Response:
+        settings = app.state.settings
+        keys = settings.metrics_api_keys
+        if keys:
+            supplied = None
+            if x_metrics_key:
+                supplied = x_metrics_key
+            elif authorization and authorization.lower().startswith("bearer "):
+                supplied = authorization[7:].strip()
+            if not supplied:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Metrics key required (Authorization: Bearer or X-Metrics-Key).",
+                )
+            if not any(hmac.compare_digest(k, supplied) for k in keys):
+                raise HTTPException(status_code=403, detail="Invalid metrics key.")
+        elif settings.environment == "production":
+            raise HTTPException(
+                status_code=503,
+                detail="Metrics authentication not configured (fail-closed).",
+            )
         # Pull-time gauges refresh on scrape — a DB or broker outage
         # degrades a gauge, never the scrape itself.
-        settings = app.state.settings
         return Response(
             content=metrics.render_metrics(
                 app.state.session_factory,
                 broker_url=getattr(settings, "broker_url", None),
                 queue_name=getattr(settings, "task_default_queue", None),
+                redis_read_urls=getattr(settings, "redis_read_urls", None),
             ),
             media_type=metrics.CONTENT_TYPE_LATEST,
         )

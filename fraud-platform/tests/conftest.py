@@ -75,6 +75,14 @@ def clean_db(db_engine):
                 "AND details->>'transaction_id' <> 'TX-2002'"
             )
         )
+        # Kafka consumed-event audit rows (NULL transaction_id rows are
+        # undecodable-event records from malformed-input test fixtures).
+        connection.execute(
+            text(
+                "DELETE FROM kafka_events WHERE transaction_id IS NULL "
+                "OR transaction_id ~ '^(TX|PAYSIM)-'"
+            )
+        )
         connection.execute(
             text(
                 "DELETE FROM outbox_messages WHERE aggregate_id IN "
@@ -93,7 +101,14 @@ def app(clean_db):
 
     settings = Settings(
         database_url=DB_URL,
+        # Hermeticity: the db_engine/clean_db fixtures bind to DB_URL
+        # directly, so the app must use the same url mode — a leaked
+        # FRAUD_DB_AUTH_MODE=lakebase env var would otherwise flip the
+        # app onto the Lakebase engine (credential minting + psycopg
+        # connect) while the fixtures still talk to DB_URL.
+        db_auth_mode="url",
         api_keys=["test-api-key-1"],
+        reviewer_api_keys=["alice@example.com:test-reviewer-key-1"],
         environment="test",
     )
     return create_app(settings)

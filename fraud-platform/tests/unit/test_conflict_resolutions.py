@@ -13,7 +13,8 @@ regress:
   datasets still bind the DEV catalog - the operator-approved
   rebinding to the production catalog is deliberately deferred.
 * C6 - the Alembic script directory forms ONE connected production
-  chain with a single head (0001 -> 0002 -> 0004_prod); the deploy/db
+  chain with a single head (0001 -> 0002 -> 0004_prod -> 0005_kafka_events);
+  the deploy/db
   handover copy is byte-identical to the installed variant; no
   dev-chain revision (0003 / dev 0004) exists.
 
@@ -128,12 +129,19 @@ def _parse_revisions() -> dict[str, str | None]:
 
 def test_c6_single_head_production_chain() -> None:
     revs = _parse_revisions()
-    assert set(revs) == {"0001", "0002", "0004_prod"}, f"unexpected revisions: {set(revs)}"
+    assert set(revs) == {"0001", "0002", "0004_prod", "0005_kafka_events"}, (
+        f"unexpected revisions: {set(revs)}"
+    )
     assert revs["0001"] is None
     assert revs["0002"] == "0001"
     assert revs["0004_prod"] == "0002"
+    assert revs["0005_kafka_events"] == "0004_prod"
     referenced = {v for v in revs.values() if v}
-    assert set(revs) - referenced == {"0004_prod"}, "chain must have exactly one head"
+    assert set(revs) - referenced == {"0005_kafka_events"}, "chain must have exactly one head"
+    # the kafka migration must create the audit table the consumer
+    # integration tests rely on
+    kafka = (FP_ROOT / "migrations/versions/0005_kafka_events.py").read_text()
+    assert 'op.create_table(\n        "kafka_events"' in kafka
     # the deploy/db handover copy must stay byte-identical to the installed one
     installed = (FP_ROOT / "migrations/versions/0004_serving_audit_lifecycle_prod.py").read_bytes()
     handover = (FP_ROOT / "deploy/db/0004_serving_audit_lifecycle_prod.py").read_bytes()

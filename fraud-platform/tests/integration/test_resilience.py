@@ -362,3 +362,95 @@ class TestFullChainEndToEnd:
                         text(f"DELETE FROM {table} WHERE thread_id = :tid"),  # noqa: S608
                         {"tid": thread_id},
                     )
+
+
+class TestCheckpointCleanupAfterDecision:
+    """A final human decision must remove the thread's langgraph
+    checkpoint rows: the thread can never be resumed again, so leaving
+    them grows the checkpoint tables without bound."""
+
+    def test_decision_cleans_checkpoint_rows(self, client, clean_db, db_engine):
+        from sqlalchemy import select, text
+
+        from fraud_platform.common.config import Settings
+        from fraud_platform.investigation import (
+            process_pending_investigations,
+            resume_investigation,
+        )
+        from fraud_platform.models.entities import Investigation
+        from fraud_platform.worker import process_pending
+
+        session_factory = client.app.state.session_factory
+        settings = Settings(checkpoint_backend="postgres")
+
+        payload = {"transaction_id": "TX-RES-CP", **FRAUDY}
+        assert (
+            client.post("/v1/transactions", json=payload, headers=HEADERS).status_code
+            == 201
+        )
+        assert process_pending(session_factory).dispatched == 1
+
+        fake_llm, retriever = _fake_facts()
+        # No checkpointer injected: the service builds (and closes) its
+        # own — the production beat/API lifecycle.
+        out = process_pending_investigations(
+            session_factory,
+            llm_factory=lambda: fake_llm,
+            retriever=retriever,
+            settings=settings,
+        )
+        assert out.reported == 1
+
+        session = session_factory()
+        try:
+            inv = session.execute(
+                select(Investigation).where(
+                    Investigation.status == "AWAITING_REVIEW"
+                )
+            ).scalar_one()
+            thread_id = inv.thread_id
+        finally:
+            session.close()
+
+        # The paused thread HAS durable checkpoint rows
+        with db_engine.begin() as c:
+            before = c.execute(
+                text("SELECT count(*) FROM checkpoints WHERE thread_id = :t"),
+                {"t": thread_id},
+            ).scalar_one()
+        assert before > 0
+
+        # Final decision — again no injected checkpointer (production path)
+        result = resume_investigation(
+            session_factory,
+            thread_id=thread_id,
+            decision="ESCALATE",
+            reviewer="cleanup@example.com",
+            comments="final",
+            settings=settings,
+        )
+        assert result["outcome"] == "decided"
+
+        # Every checkpoint row for the thread is gone
+        for table in ("checkpoints", "checkpoint_blobs", "checkpoint_writes"):
+            with db_engine.begin() as c:
+                guarded = c.execute(
+                    text("SELECT to_regclass(:t) IS NOT NULL AS exists_"),
+                    {"t": f"public.{table}"},
+                ).scalar_one()
+                assert guarded, f"checkpoint table {table} missing"
+                n = c.execute(
+                    text(f"SELECT count(*) FROM {table} WHERE thread_id = :t"),  # noqa: S608
+                    {"t": thread_id},
+                ).scalar_one()
+                assert n == 0, f"{table} still holds {n} rows for a decided thread"
+
+        # And the decision itself is intact
+        session = session_factory()
+        try:
+            row = session.execute(
+                select(Investigation).where(Investigation.thread_id == thread_id)
+            ).scalar_one()
+            assert row.status == "COMPLETED"
+        finally:
+            session.close()

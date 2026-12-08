@@ -13,7 +13,10 @@ from sqlalchemy import text
 
 pytestmark = pytest.mark.integration
 
-HEADERS = {"X-API-Key": "test-api-key-1"}
+HEADERS = {"X-API-Key": "test-api-key-1"}  # ingestion key
+# C1: reviewer routes require the SEPARATE reviewer key set; the
+# conftest app maps it to the identity "alice@example.com".
+REVIEWER_HEADERS = {"X-API-Key": "test-reviewer-key-1"}
 
 FRAUD = dict(
     transaction_id="TX-REV-1",
@@ -130,7 +133,7 @@ def prepared_case(client, app, db_engine):
 
 class TestReviewerApi:
     def test_queue_lists_awaiting_review(self, client, prepared_case):
-        r = client.get("/v1/reviews", headers=HEADERS)
+        r = client.get("/v1/reviews", headers=REVIEWER_HEADERS)
         assert r.status_code == 200
         entries = [e for e in r.json()["queue"] if e["transaction_id"] == "TX-REV-1"]
         assert len(entries) == 1
@@ -141,7 +144,7 @@ class TestReviewerApi:
 
     def test_detail_returns_report_and_audit(self, client, prepared_case):
         r = client.get(
-            f"/v1/reviews/{prepared_case['id']}", headers=HEADERS
+            f"/v1/reviews/{prepared_case['id']}", headers=REVIEWER_HEADERS
         )
         assert r.status_code == 200
         body = r.json()
@@ -156,7 +159,7 @@ class TestReviewerApi:
     def test_decision_decides_and_persists(self, client, app, db_engine, prepared_case):
         r = client.post(
             f"/v1/reviews/{prepared_case['id']}/decision",
-            headers=HEADERS,
+            headers=REVIEWER_HEADERS,
             json={
                 "decision": "DECLINE",
                 "reviewer": "alice@example.com",
@@ -189,7 +192,9 @@ class TestReviewerApi:
         ) == 1
 
         # history reflects the human decision + the advisory recommendation
-        hist = client.get("/v1/reviews/history", headers=HEADERS).json()["history"]
+        hist = client.get(
+            "/v1/reviews/history", headers=REVIEWER_HEADERS
+        ).json()["history"]
         mine = [h for h in hist if h["transaction_id"] == "TX-REV-1"]
         assert len(mine) == 1 and mine[0]["reviewer"] == "alice@example.com"
         assert mine[0]["ai_recommended"] == "ESCALATE"
@@ -198,50 +203,89 @@ class TestReviewerApi:
         payload = {"decision": "DECLINE", "reviewer": "alice@example.com"}
         first = client.post(
             f"/v1/reviews/{prepared_case['id']}/decision",
-            headers=HEADERS,
+            headers=REVIEWER_HEADERS,
             json=payload,
         )
         assert first.status_code == 200
         second = client.post(
             f"/v1/reviews/{prepared_case['id']}/decision",
-            headers=HEADERS,
+            headers=REVIEWER_HEADERS,
             json={"decision": "APPROVE", "reviewer": "mallory@example.com"},
         )
         assert second.status_code == 409
         assert second.json()["detail"]["outcome"] == "duplicate"
 
+    def test_legacy_reviewer_field_cannot_spoof_audit_identity(
+        self, client, app, db_engine, prepared_case
+    ):
+        """C1: body.reviewer is IGNORED — Decision.reviewer and the audit
+        actor come from the authenticated reviewer key identity
+        ("alice@example.com"), even when the request claims someone
+        else."""
+        r = client.post(
+            f"/v1/reviews/{prepared_case['id']}/decision",
+            headers=REVIEWER_HEADERS,
+            json={"decision": "APPROVE", "reviewer": "mallory@example.com"},
+        )
+        assert r.status_code == 200
+        row = _count(
+            db_engine,
+            "SELECT d.reviewer FROM decisions d JOIN investigations i "
+            "ON d.investigation_id = i.id "
+            "WHERE i.id = :id",
+            {"id": prepared_case["id"]},
+        )
+        assert row == "alice@example.com"  # authenticated identity, not body
+        actor = _count(
+            db_engine,
+            "SELECT a.actor FROM audit_events a WHERE a.entity_id = :id "
+            "AND a.action = 'investigation.decided'",
+            {"id": prepared_case["id"]},
+        )
+        assert actor == "alice@example.com"
+
     def test_invalid_decision_and_reviewer_rejected(self, client, prepared_case):
         bad = client.post(
             f"/v1/reviews/{prepared_case['id']}/decision",
-            headers=HEADERS,
+            headers=REVIEWER_HEADERS,
             json={"decision": "MAYBE", "reviewer": "alice@example.com"},
         )
         assert bad.status_code == 400
         assert bad.json()["detail"]["outcome"] == "invalid_decision"
 
+        # C1 contract change: reviewer identity is authenticated, so a
+        # blank legacy body field no longer blocks the decision — it is
+        # simply ignored (identity = key owner, see spoof test above).
         blank = client.post(
             f"/v1/reviews/{prepared_case['id']}/decision",
-            headers=HEADERS,
+            headers=REVIEWER_HEADERS,
             json={"decision": "APPROVE", "reviewer": "   "},
         )
-        assert blank.status_code == 400
-        assert blank.json()["detail"]["outcome"] == "missing_reviewer"
+        assert blank.status_code == 200
+        assert blank.json()["outcome"] == "decided"
 
     def test_unknown_and_malformed_ids_404(self, client, prepared_case):
         assert (
             client.get(
                 "/v1/reviews/00000000-0000-0000-0000-000000000000",
-                headers=HEADERS,
+                headers=REVIEWER_HEADERS,
             ).status_code
             == 404
         )
-        assert client.get("/v1/reviews/not-a-uuid", headers=HEADERS).status_code == 404
+        assert (
+            client.get("/v1/reviews/not-a-uuid", headers=REVIEWER_HEADERS).status_code
+            == 404
+        )
 
     def test_auth_fail_closed(self, client, prepared_case):
         assert client.get("/v1/reviews").status_code == 401  # no key
         assert (
             client.get("/v1/reviews", headers={"X-API-Key": "wrong"}).status_code
             == 403
+        )
+        # C1 role separation: the INGESTION key is not a reviewer key.
+        assert (
+            client.get("/v1/reviews", headers=HEADERS).status_code == 403
         )
         assert (
             client.post(

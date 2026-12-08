@@ -1822,3 +1822,57 @@ pre-existing `workspace.fraud_detection` untouched):
   retained byte-identical (test-enforced); README-PROD-MIGRATION.md updated
   with installed-layout note. NO MIGRATION EXECUTED.
 - New regression suite: tests/unit/test_conflict_resolutions.py (6 tests).
+
+
+---
+
+## 2026-12-08 — CI fix: kafka_events migration + serving-audit lifecycle import (integration branch)
+
+- **Root cause 1 (kafka UndefinedTable)**: the consumer-side `kafka_events`
+  audit table lived only in dev migration 0003, which was never imported; the
+  repo chain ended at 0004_prod so `alembic upgrade head` (tests/conftest.py
+  session fixture) never created it. Fixed by installing the dev 0003 body
+  verbatim as `migrations/versions/0005_kafka_events.py`
+  (revision `0005_kafka_events`, down_revision `0004_prod`): single-head
+  chain 0001 -> 0002 -> 0004_prod -> 0005_kafka_events. NO MIGRATION
+  EXECUTED anywhere; deploy/db handover copy of 0004 untouched (test-enforced).
+- **Root cause 2 (serving-audit lifecycle)**: the repo kept pre-lifecycle
+  versions of 10 src files while the consumer+audit tests had been imported.
+  Imported the verified dev superset verbatim: api/app.py (monitor router +
+  /metrics auth + redis read URLs), api/auth.py (require_reviewer_key),
+  api/routers/reviews.py (reviewer-key auth), api/routers/monitor.py (NEW,
+  GET /v1/monitor/recent), decision/service.py (finalize lifecycle),
+  investigation/service.py (checkpoint cleanup after final decision),
+  models/entities.py (ModelPrediction audit fields + request_id index,
+  Decision previous/new status), scoring store.py + __init__.py
+  (save_pending_score/finalize_prediction/finalize_failed_score),
+  worker/tasks.py (RFC4122 nil UUID). interview/graph.py intentionally NOT
+  applied (dev version is a langchain_databricks regression vs the repo's
+  deliberate databricks-langchain pin). migrations/env.py: resolve db_url via
+  resolve_database_url() (identical when FRAUD_DATABASE_URL set; adds the
+  FRAUD_DATABASE_URL_FILE secret-file fallback).
+- **Tests aligned with implementation** (all imported from the verified dev
+  tree): conftest.py (kafka_events cleanup + reviewer key fixture),
+  test_metrics.py (TestMetricsAuth, TestWorkerGauges), test_resilience.py
+  (TestCheckpointCleanupAfterDecision), test_reviews.py (reviewer-key
+  identity-spoof protections), test_auth.py (reviewer role),
+  test_investigation.py (langgraph>=1.0 interrupt semantics),
+  test_worker.py (TestUuidNil), NEW test_monitor.py, NEW
+  test_secret_file_settings.py. unit/test_deploy.py deliberately kept at the
+  repo (rename-aware) version — the dev copy tests hardening not present in
+  the repo's deploy files.
+- **Regression coverage updated**: test_conflict_resolutions.py C6 test now
+  asserts the 4-revision single-head chain including 0005_kafka_events and
+  that the migration creates kafka_events; README chain text +
+  README-PROD-MIGRATION.md layout note updated.
+- **Validation (CI parity, branch `integration/dec-2026-transfer`)**:
+  `pytest tests -q` against local embedded PostgreSQL 18.6 (unix-socket, user
+  fraud / db fraud_platform, `alembic upgrade head` from conftest):
+  334 passed, 4 skipped (kafka-live needs a real broker; RAG needs workspace
+  auth; 2 repo-root-walk tests skip outside a full checkout). CI ran 25
+  failures before the fix. `ruff check --no-cache src tests`: clean.
+  `alembic heads`: 0005_kafka_events (single head). Note: local PG is 18.6,
+  CI service is 16 — CI rerun remains the authoritative PG-16 check.
+- **Untouched**: production databases (no migration executed), deploy/k8s
+  protected manifests, .github workflows, fraud_agent app, DAB fragments,
+  lockfiles; main not modified; PR #1 not merged.

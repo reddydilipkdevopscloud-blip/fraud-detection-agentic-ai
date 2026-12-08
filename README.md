@@ -132,7 +132,7 @@ without re-validating both suites.
    `docs/DATABRICKS-LIVE-INTEGRATIONS.md` (approval-gated activation
    checklist).
 3. **C6 — migration layout**: `migrations/versions/` now carries the
-   single-head production chain `0001 -> 0002 -> 0004_prod`; the
+   single-head production chain `0001 -> 0002 -> 0004_prod -> 0005_kafka_events`; the
    `deploy/db/` handover copy is retained byte-identical (test-enforced).
    **No migration has been executed** — any upgrade run is an
    owner-approved, backup-first operation.
