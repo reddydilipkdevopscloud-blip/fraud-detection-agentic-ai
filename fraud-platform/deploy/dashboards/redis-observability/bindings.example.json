@@ -1,0 +1,20 @@
+{
+  "_comment": "Copy to bindings.json. telemetry_view: the fully-qualified name of the redis_telemetry view in the TARGET workspace (see telemetry-view-template.sql). kafka_events_table: the fully-qualified name of the kafka_events audit-table mirror (migration 0003 schema) — needed ONLY if the kafka_events_audit section is flipped to 'live'. Every section defaults to 'na' — flip a section to 'live' ONLY after verify.sql confirms its required series are actually being collected. Applying with all 'na' is valid and renders an honest N/A page.",
+  "telemetry_view": "REPLACE_WITH_CATALOG.SCHEMA.REDIS_TELEMETRY",
+  "kafka_events_table": "REPLACE_WITH_CATALOG.SCHEMA.KAFKA_EVENTS",
+  "sections": {
+    "primary_availability": "na",
+    "replica_availability": "na",
+    "replication": "na",
+    "commands": "na",
+    "primary_write_throughput": "na",
+    "memory": "na",
+    "clients": "na",
+    "cache_ratio": "na",
+    "evictions": "na",
+    "latency": "na",
+    "celery": "na",
+    "instance_detail": "na",
+    "kafka_events_audit": "na"
+  }
+}

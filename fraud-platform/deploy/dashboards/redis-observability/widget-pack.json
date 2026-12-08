@@ -1,0 +1,495 @@
+{
+  "pack": "redis-observability",
+  "pack_version": 1,
+  "dashboard": {
+    "display_name": "Platform Reliability & Observability",
+    "dashboard_id": "01f1f141b3f016788ef4fe6ee7497536",
+    "target_workspace_id": "7474654746348484",
+    "note": "The apply script merges this pack INTO the operator's fresh export of that dashboard (by ID). It never invents or overwrites existing dashboard configuration: existing datasets, pages, widgets, filters, variables and layout are preserved verbatim; the pack only adds/refreshes datasets named redisobs_* and one page named redis_observability."
+  },
+  "telemetry_contract": {
+    "view_placeholder": "{{TELEMETRY_VIEW}}",
+    "columns": {
+      "ts": "TIMESTAMP — sample time",
+      "series": "STRING — Prometheus metric name, e.g. redis_up, fraud_celery_queue_depth",
+      "role": "STRING — 'primary' (primary exporter), 'replica' (replica sidecar exporter), 'app' (API /metrics gauges)",
+      "target": "STRING — instance/pod identity (exporter series) or broker/replica identity (app gauges)",
+      "label": "STRING — bounded label value: cmd for commandstats, queue for celery depth, replica for app probe, '' when unused",
+      "value": "DOUBLE — sample value"
+    },
+    "required_source_series": {
+      "redis_up": "redis_exporter (33-redis-primary-exporter.yaml + 32-redis-replicas.yaml sidecars)",
+      "redis_commands_processed_total": "redis_exporter",
+      "redis_commands_total": "redis_exporter (per-cmd; VERIFY exact name via verify.sql)",
+      "redis_commands_duration_seconds_total": "redis_exporter (per-cmd; VERIFY exact name via verify.sql)",
+      "redis_connected_clients": "redis_exporter",
+      "redis_memory_used_bytes": "redis_exporter",
+      "redis_memory_max_bytes": "redis_exporter",
+      "redis_evicted_keys_total": "redis_exporter",
+      "redis_keyspace_hits_total": "redis_exporter",
+      "redis_keyspace_misses_total": "redis_exporter",
+      "redis_master_repl_offset": "redis_exporter on the PRIMARY (VERIFY exact name via verify.sql)",
+      "redis_slave_repl_offset": "redis_exporter on replicas (VERIFY exact name via verify.sql)",
+      "fraud_redis_replica_reachable": "app /metrics (api/metrics.py) — present only when FRAUD_REDIS_READ_URLS is set",
+      "fraud_broker_reachable": "app /metrics (api/metrics.py) — PRIMARY-scoped broker probe",
+      "fraud_celery_queue_depth": "app /metrics (api/metrics.py) — real Redis LLEN"
+    }
+  },
+  "page": {
+    "name": "redis_observability",
+    "displayName": "Redis Observability",
+    "pageType": "PAGE_TYPE_CANVAS",
+    "layoutVersion": "GRID_V1"
+  },
+  "dataset_prefix": "redisobs_",
+  "static_widgets": [
+    {
+      "kind": "text",
+      "name": "redisobs_w_header",
+      "pos": [0, 0, 12, 2],
+      "lines": [
+        "## Redis Observability — Primary vs Read Replicas",
+        "The primary is the single writer (Celery broker/backend, AOF on PVC). Replicas are read-only and application-INACTIVE: today only exporter scrapes and health probes touch them. Celery broker health is PRIMARY-scoped and is deliberately distinct from replica health. Live widgets appear only where the operator has confirmed the telemetry series exists; otherwise the slot shows N/A — Not Instrumented (never a fabricated zero)."
+      ]
+    },
+    {
+      "kind": "text",
+      "name": "redisobs_w_read_distribution_na",
+      "pos": [0, 42, 12, 2],
+      "lines": [
+        "**Replica read distribution — N/A (Not Instrumented).**",
+        "Application read routing to replicas is disabled by default (FRAUD_REDIS_READ_URLS unset → no application read clients exist; repo has zero read-heavy paths). Replica traffic today is exporter INFO scrapes and health probes (PING) only — presenting probe counts as read traffic would be fabrication. This widget stays N/A until read routing is enabled AND real read traffic series are collected."
+      ]
+    }
+  ],
+  "datasets": [
+    {
+      "name": "redisobs_primary_up_series",
+      "displayName": "Redis primary availability (24h)",
+      "requires": ["redis_up (role=primary)"],
+      "queryLines": [
+        "SELECT `ts`, `value` AS `up`",
+        "FROM {{TELEMETRY_VIEW}}",
+        "WHERE `series` = 'redis_up' AND `role` = 'primary'",
+        "  AND `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "ORDER BY `ts`"
+      ]
+    },
+    {
+      "name": "redisobs_replica_up_series",
+      "displayName": "Redis replica availability (24h, exporter + app probe)",
+      "requires": ["redis_up (role=replica) or fraud_redis_replica_reachable"],
+      "queryLines": [
+        "SELECT `ts`, `series`, `target`, `value` AS `up`",
+        "FROM {{TELEMETRY_VIEW}}",
+        "WHERE ((`series` = 'redis_up' AND `role` = 'replica')",
+        "       OR `series` = 'fraud_redis_replica_reachable')",
+        "  AND `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "ORDER BY `ts`"
+      ]
+    },
+    {
+      "name": "redisobs_primary_up_latest",
+      "displayName": "Redis primary UP (latest)",
+      "requires": ["redis_up (role=primary)"],
+      "queryLines": [
+        "WITH ranked AS (",
+        "  SELECT `value`, ROW_NUMBER() OVER (ORDER BY `ts` DESC) AS rn",
+        "  FROM {{TELEMETRY_VIEW}}",
+        "  WHERE `series` = 'redis_up' AND `role` = 'primary')",
+        "SELECT CASE WHEN `value` >= 1 THEN 1 ELSE 0 END AS `is_up`",
+        "FROM ranked WHERE rn = 1"
+      ]
+    },
+    {
+      "name": "redisobs_replica_up_latest",
+      "displayName": "Redis replicas healthy (latest, per replica)",
+      "requires": ["redis_up (role=replica) or fraud_redis_replica_reachable"],
+      "queryLines": [
+        "WITH ranked AS (",
+        "  SELECT `series`, `target`, `value`,",
+        "         ROW_NUMBER() OVER (PARTITION BY `series`, `target` ORDER BY `ts` DESC) AS rn",
+        "  FROM {{TELEMETRY_VIEW}}",
+        "  WHERE (`series` = 'redis_up' AND `role` = 'replica')",
+        "     OR `series` = 'fraud_redis_replica_reachable')",
+        "SELECT `series`, `target`, CASE WHEN `value` >= 1 THEN 1 ELSE 0 END AS `is_up`",
+        "FROM ranked WHERE rn = 1"
+      ]
+    },
+    {
+      "name": "redisobs_broker_up_latest",
+      "displayName": "Celery broker reachable (latest, PRIMARY-scoped)",
+      "requires": ["fraud_broker_reachable"],
+      "queryLines": [
+        "WITH ranked AS (",
+        "  SELECT `target`, `value`,",
+        "         ROW_NUMBER() OVER (PARTITION BY `target` ORDER BY `ts` DESC) AS rn",
+        "  FROM {{TELEMETRY_VIEW}}",
+        "  WHERE `series` = 'fraud_broker_reachable')",
+        "SELECT `target`, CASE WHEN `value` >= 1 THEN 1 ELSE 0 END AS `is_up`",
+        "FROM ranked WHERE rn = 1"
+      ]
+    },
+    {
+      "name": "redisobs_commands_rate",
+      "displayName": "Redis commands per second (per exporter instance, 24h)",
+      "requires": ["redis_commands_processed_total"],
+      "queryLines": [
+        "SELECT DATE_TRUNC('MINUTE', `ts`) AS `minute`, `role`, `target`,",
+        "       (MAX(`value`) - MIN(`value`)) / 60.0 AS `commands_per_sec`",
+        "FROM {{TELEMETRY_VIEW}}",
+        "WHERE `series` = 'redis_commands_processed_total'",
+        "  AND `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "GROUP BY 1, 2, 3",
+        "ORDER BY 1"
+      ]
+    },
+    {
+      "name": "redisobs_replication_lag",
+      "displayName": "Replication lag per replica (bytes behind primary, latest)",
+      "requires": ["redis_master_repl_offset (primary)", "redis_slave_repl_offset (replica)"],
+      "queryLines": [
+        "WITH offsets AS (",
+        "  SELECT `role`, `target`, `value`,",
+        "         ROW_NUMBER() OVER (PARTITION BY `role`, `target` ORDER BY `ts` DESC) AS rn",
+        "  FROM {{TELEMETRY_VIEW}}",
+        "  WHERE `series` IN ('redis_master_repl_offset', 'redis_slave_repl_offset')",
+        "    AND `ts` >= current_timestamp() - INTERVAL 24 HOURS),",
+        "master AS (",
+        "  SELECT `value` AS `master_offset` FROM offsets",
+        "  WHERE `role` = 'primary' AND rn = 1 LIMIT 1)",
+        "SELECT o.`target` AS `replica`,",
+        "       GREATEST(m.`master_offset` - o.`value`, 0) AS `lag_bytes`",
+        "FROM offsets o CROSS JOIN master m",
+        "WHERE o.`role` = 'replica' AND o.`rn` = 1"
+      ]
+    },
+    {
+      "name": "redisobs_memory_series",
+      "displayName": "Redis memory used vs max (per instance, 24h)",
+      "requires": ["redis_memory_used_bytes", "redis_memory_max_bytes"],
+      "queryLines": [
+        "SELECT DATE_TRUNC('MINUTE', `ts`) AS `minute`, `role`, `target`,",
+        "       MAX(CASE WHEN `series` = 'redis_memory_used_bytes' THEN `value` END) AS `used_bytes`,",
+        "       MAX(CASE WHEN `series` = 'redis_memory_max_bytes' THEN `value` END) AS `max_bytes`",
+        "FROM {{TELEMETRY_VIEW}}",
+        "WHERE `series` IN ('redis_memory_used_bytes', 'redis_memory_max_bytes')",
+        "  AND `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "GROUP BY 1, 2, 3",
+        "ORDER BY 1"
+      ]
+    },
+    {
+      "name": "redisobs_memory_utilization",
+      "displayName": "Primary memory utilization (used/max, 24h)",
+      "requires": ["redis_memory_used_bytes", "redis_memory_max_bytes"],
+      "queryLines": [
+        "WITH per_minute AS (",
+        "  SELECT DATE_TRUNC('MINUTE', `ts`) AS `minute`,",
+        "         MAX(CASE WHEN `series` = 'redis_memory_used_bytes' THEN `value` END) AS `used_bytes`,",
+        "         MAX(CASE WHEN `series` = 'redis_memory_max_bytes' THEN `value` END) AS `max_bytes`",
+        "  FROM {{TELEMETRY_VIEW}}",
+        "  WHERE `series` IN ('redis_memory_used_bytes', 'redis_memory_max_bytes')",
+        "    AND `role` = 'primary'",
+        "    AND `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "  GROUP BY 1)",
+        "SELECT `minute`,",
+        "       CASE WHEN SUM(`max_bytes`) > 0 THEN SUM(`used_bytes`) / SUM(`max_bytes`) ELSE NULL END AS `used_pct`",
+        "FROM per_minute GROUP BY 1 ORDER BY 1"
+      ]
+    },
+    {
+      "name": "redisobs_clients_series",
+      "displayName": "Redis connected clients (per instance, 24h)",
+      "requires": ["redis_connected_clients"],
+      "queryLines": [
+        "SELECT DATE_TRUNC('MINUTE', `ts`) AS `minute`, `role`, `target`,",
+        "       MAX(`value`) AS `connected_clients`",
+        "FROM {{TELEMETRY_VIEW}}",
+        "WHERE `series` = 'redis_connected_clients'",
+        "  AND `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "GROUP BY 1, 2, 3",
+        "ORDER BY 1"
+      ]
+    },
+    {
+      "name": "redisobs_keyspace_ratio",
+      "displayName": "Cache hit ratio (primary, per minute, 24h)",
+      "requires": ["redis_keyspace_hits_total", "redis_keyspace_misses_total"],
+      "queryLines": [
+        "WITH per_minute AS (",
+        "  SELECT DATE_TRUNC('MINUTE', `ts`) AS `minute`, `role`,",
+        "         MAX(CASE WHEN `series` = 'redis_keyspace_hits_total' THEN `value` END) AS `hits_hi`,",
+        "         MIN(CASE WHEN `series` = 'redis_keyspace_hits_total' THEN `value` END) AS `hits_lo`,",
+        "         MAX(CASE WHEN `series` = 'redis_keyspace_misses_total' THEN `value` END) AS `miss_hi`,",
+        "         MIN(CASE WHEN `series` = 'redis_keyspace_misses_total' THEN `value` END) AS `miss_lo`",
+        "  FROM {{TELEMETRY_VIEW}}",
+        "  WHERE `series` IN ('redis_keyspace_hits_total', 'redis_keyspace_misses_total')",
+        "    AND `role` = 'primary'",
+        "    AND `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "  GROUP BY 1, 2)",
+        "SELECT `minute`, `role`,",
+        "       CASE WHEN (`hits_hi` - `hits_lo`) + (`miss_hi` - `miss_lo`) > 0",
+        "            THEN (`hits_hi` - `hits_lo`) / ((`hits_hi` - `hits_lo`) + (`miss_hi` - `miss_lo`))",
+        "            ELSE NULL END AS `hit_ratio`,",
+        "       (`miss_hi` - `miss_lo`) AS `misses`",
+        "FROM per_minute ORDER BY 1"
+      ]
+    },
+    {
+      "name": "redisobs_evictions_series",
+      "displayName": "Redis evicted keys (per minute, per instance, 24h)",
+      "requires": ["redis_evicted_keys_total"],
+      "queryLines": [
+        "SELECT DATE_TRUNC('MINUTE', `ts`) AS `minute`, `role`, `target`,",
+        "       MAX(`value`) - MIN(`value`) AS `evicted`",
+        "FROM {{TELEMETRY_VIEW}}",
+        "WHERE `series` = 'redis_evicted_keys_total'",
+        "  AND `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "GROUP BY 1, 2, 3",
+        "ORDER BY 1"
+      ]
+    },
+    {
+      "name": "redisobs_latency_by_cmd",
+      "displayName": "Command latency — avg seconds per command (primary, 24h)",
+      "requires": ["redis_commands_duration_seconds_total", "redis_commands_total"],
+      "queryLines": [
+        "WITH totals AS (",
+        "  SELECT `series`, `role`, `label` AS `cmd`, MIN(`value`) AS `v_lo`, MAX(`value`) AS `v_hi`",
+        "  FROM {{TELEMETRY_VIEW}}",
+        "  WHERE `series` IN ('redis_commands_duration_seconds_total', 'redis_commands_total')",
+        "    AND `role` = 'primary'",
+        "    AND `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "  GROUP BY 1, 2, 3)",
+        "SELECT d.`cmd`,",
+        "       (d.`v_hi` - d.`v_lo`) / NULLIF(c.`v_hi` - c.`v_lo`, 0) AS `avg_seconds`",
+        "FROM totals d",
+        "JOIN totals c ON c.`cmd` = d.`cmd` AND c.`role` = d.`role` AND c.`series` = 'redis_commands_total'",
+        "WHERE d.`series` = 'redis_commands_duration_seconds_total' AND (d.`v_hi` - d.`v_lo`) > 0",
+        "ORDER BY `avg_seconds` DESC"
+      ]
+    },
+    {
+      "name": "redisobs_write_cmds_24h",
+      "displayName": "Primary write-class commands (24h totals — broker ops)",
+      "requires": ["redis_commands_total (per-cmd)"],
+      "queryLines": [
+        "SELECT `label` AS `cmd`, MAX(`value`) - MIN(`value`) AS `total_commands`",
+        "FROM {{TELEMETRY_VIEW}}",
+        "WHERE `series` = 'redis_commands_total' AND `role` = 'primary'",
+        "  AND `label` IN ('set', 'del', 'delete', 'expire', 'lpush', 'rpush', 'lrem', 'lset',",
+        "                  'ltrim', 'rpop', 'rpoplpush', 'brpop', 'brpoplpush')",
+        "  AND `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "GROUP BY 1",
+        "ORDER BY `total_commands` DESC"
+      ]
+    },
+    {
+      "name": "redisobs_celery_queue_series",
+      "displayName": "Celery queue depth (per queue, 24h)",
+      "requires": ["fraud_celery_queue_depth"],
+      "queryLines": [
+        "SELECT DATE_TRUNC('MINUTE', `ts`) AS `minute`, `label` AS `queue`,",
+        "       MAX(`value`) AS `queue_depth`",
+        "FROM {{TELEMETRY_VIEW}}",
+        "WHERE `series` = 'fraud_celery_queue_depth'",
+        "  AND `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "GROUP BY 1, 2",
+        "ORDER BY 1"
+      ]
+    },
+    {
+      "name": "redisobs_instance_detail",
+      "displayName": "Redis instance detail — latest sample per series (drill-down)",
+      "requires": ["any live redis_*/fraud_* series"],
+      "queryLines": [
+        "WITH ranked AS (",
+        "  SELECT `ts`, `series`, `role`, `target`, `label`, `value`,",
+        "         ROW_NUMBER() OVER (PARTITION BY `series`, `role`, `target`, `label` ORDER BY `ts` DESC) AS rn",
+        "  FROM {{TELEMETRY_VIEW}}",
+        "  WHERE `ts` >= current_timestamp() - INTERVAL 24 HOURS",
+        "    AND `series` IN ('redis_up', 'redis_commands_processed_total', 'redis_connected_clients',",
+        "                    'redis_memory_used_bytes', 'redis_memory_max_bytes', 'redis_evicted_keys_total',",
+        "                    'redis_keyspace_hits_total', 'redis_keyspace_misses_total',",
+        "                    'redis_master_repl_offset', 'redis_slave_repl_offset',",
+        "                    'fraud_redis_replica_reachable', 'fraud_broker_reachable', 'fraud_celery_queue_depth'))",
+        "SELECT `role`, `target`, `series`, `label`, `value`",
+        "FROM ranked WHERE rn = 1",
+        "ORDER BY `role`, `target`, `series`"
+      ]
+    },
+    {
+      "name": "redisobs_kafka_topic_outcomes",
+      "displayName": "Kafka events by topic and outcome (24h)",
+      "requires": [
+        "kafka_events table (operational PG, migration 0003; operator binds it as {{KAFKA_EVENTS_TABLE}} in Databricks)"
+      ],
+      "queryLines": [
+        "SELECT `topic`, `outcome`, count(*) AS `events`",
+        "FROM {{KAFKA_EVENTS_TABLE}}",
+        "WHERE `created_at` >= current_timestamp() - INTERVAL 24 HOURS",
+        "GROUP BY `topic`, `outcome`",
+        "ORDER BY `topic`, `outcome`"
+      ]
+    },
+    {
+      "name": "redisobs_kafka_topic_offsets",
+      "displayName": "Latest consumed offset per topic/partition",
+      "requires": [
+        "kafka_events table (operational PG, migration 0003; {{KAFKA_EVENTS_TABLE}} binding)"
+      ],
+      "queryLines": [
+        "SELECT `topic`, `topic_partition` AS `partition_id`,",
+        "       max(`kafka_offset`) AS `latest_offset`,",
+        "       max(`created_at`) AS `last_seen`",
+        "FROM {{KAFKA_EVENTS_TABLE}}",
+        "GROUP BY `topic`, `topic_partition`",
+        "ORDER BY `topic`, `partition_id`"
+      ]
+    },
+    {
+      "name": "redisobs_kafka_dlq_trend",
+      "displayName": "DLQ events per hour (24h)",
+      "requires": [
+        "kafka_events table (operational PG, migration 0003; {{KAFKA_EVENTS_TABLE}} binding)"
+      ],
+      "queryLines": [
+        "SELECT date_trunc('hour', `created_at`) AS `hour`,",
+        "       count(*) AS `dlq_events`",
+        "FROM {{KAFKA_EVENTS_TABLE}}",
+        "WHERE `outcome` = 'dlq'",
+        "  AND `created_at` >= current_timestamp() - INTERVAL 24 HOURS",
+        "GROUP BY 1",
+        "ORDER BY 1"
+      ]
+    }
+  ],
+  "sections": [
+    {
+      "id": "primary_availability",
+      "title": "Primary availability",
+      "default": "na",
+      "na_reason": "Primary exporter (deploy/k8s/gke/redis-ha/33-redis-primary-exporter.yaml, port 9121) is not being scraped into Databricks: no PodMonitoring/ScrapeConfig exists for it (GKE Managed Prometheus does NOT honor prometheus.io/scrape pod annotations), the GMP NetworkPolicy in the base overlay only permits scraping of component=api on port 8000, and no telemetry view is bound. Required series: redis_up (role=primary). See README section 'Missing instrumentation'.",
+      "live": [
+        {"kind": "counter", "name": "redisobs_w_primary_up", "pos": [0, 2, 3, 3], "dataset": "redisobs_primary_up_latest", "field": "is_up", "agg": "SUM", "title": "Primary UP (redis_up, latest)", "format": "count"},
+        {"kind": "line", "name": "redisobs_w_primary_up_line", "pos": [0, 5, 6, 5], "dataset": "redisobs_primary_up_series", "x": {"field": "ts", "scale": "temporal", "display": "Time"}, "y": {"field": "up", "agg": "AVG", "display": "UP"}, "title": "Primary availability — redis_up (24h)"}
+      ]
+    },
+    {
+      "id": "replica_availability",
+      "title": "Replica availability and health",
+      "default": "na",
+      "na_reason": "Replica exporter sidecars (32-redis-replicas.yaml, port 9121) are not scraped (no PodMonitoring; the GMP NetworkPolicy allow-rule covers only component=api on 8000) and the app-level probe fraud_redis_replica_reachable is absent while FRAUD_REDIS_READ_URLS is unset. Required series: redis_up (role=replica) and/or fraud_redis_replica_reachable.",
+      "live": [
+        {"kind": "counter", "name": "redisobs_w_replicas_healthy", "pos": [3, 2, 3, 3], "dataset": "redisobs_replica_up_latest", "field": "is_up", "agg": "SUM", "title": "Replicas healthy (scraped targets)", "format": "count"},
+        {"kind": "line", "name": "redisobs_w_replica_up_line", "pos": [6, 5, 6, 5], "dataset": "redisobs_replica_up_series", "x": {"field": "ts", "scale": "temporal", "display": "Time"}, "color": {"field": "target", "display": "Replica"}, "y": {"field": "up", "agg": "AVG", "display": "UP"}, "title": "Replica availability — redis_up + app probe (24h)"}
+      ]
+    },
+    {
+      "id": "replication",
+      "title": "Replication health and lag",
+      "default": "na",
+      "na_reason": "Requires redis_master_repl_offset (scraped from the primary exporter) and redis_slave_repl_offset (replica sidecars). Confirm the exact series names your redis_exporter v1.66.0 emits via verify.sql before enabling.",
+      "live": [
+        {"kind": "bar", "name": "redisobs_w_replication_lag", "pos": [6, 10, 6, 5], "dataset": "redisobs_replication_lag", "x": {"field": "replica", "scale": "categorical", "display": "Replica"}, "y": {"field": "lag_bytes", "display": "Lag (bytes)"}, "title": "Replication lag — bytes behind primary (latest)"}
+      ]
+    },
+    {
+      "id": "commands",
+      "title": "Redis commands per second",
+      "default": "na",
+      "na_reason": "Requires redis_commands_processed_total scraped per exporter instance (primary + replicas). On the primary this includes Celery broker writes; on replicas it reflects exporter INFO scrapes and probes only — replica command volume is NOT application read traffic.",
+      "live": [
+        {"kind": "line", "name": "redisobs_w_commands_rate", "pos": [0, 10, 6, 5], "dataset": "redisobs_commands_rate", "x": {"field": "minute", "scale": "temporal", "display": "Time (minute)"}, "color": {"field": "target", "display": "Instance"}, "y": {"field": "commands_per_sec", "agg": "AVG", "display": "Commands / sec"}, "title": "Commands per second — per exporter instance (primary = broker writes; replicas = scrapes/probes only)"}
+      ]
+    },
+    {
+      "id": "primary_write_throughput",
+      "title": "Primary write-class command throughput",
+      "default": "na",
+      "na_reason": "Requires the per-command counter series redis_commands_total{cmd} from the primary exporter (used to isolate write-class broker ops: lpush/rpush/set/rpop/...). Verify the exact series name via verify.sql.",
+      "live": [
+        {"kind": "bar", "name": "redisobs_w_write_cmds", "pos": [0, 25, 6, 5], "dataset": "redisobs_write_cmds_24h", "x": {"field": "cmd", "scale": "categorical", "display": "Command"}, "y": {"field": "total_commands", "display": "Commands (24h)"}, "title": "Primary write-class commands (24h totals — Celery broker ops)"}
+      ]
+    },
+    {
+      "id": "memory",
+      "title": "Memory used and utilization",
+      "default": "na",
+      "na_reason": "Requires redis_memory_used_bytes and redis_memory_max_bytes per instance. Utilization is NULL (rendered as N/A) when no maxmemory is configured on a node.",
+      "live": [
+        {"kind": "line", "name": "redisobs_w_memory", "pos": [0, 15, 6, 5], "dataset": "redisobs_memory_series", "x": {"field": "minute", "scale": "temporal", "display": "Time (minute)"}, "color": {"field": "target", "display": "Instance"}, "y": [{"field": "used_bytes", "agg": "MAX", "display": "Used (bytes)"}, {"field": "max_bytes", "agg": "MAX", "display": "Max (bytes)"}], "title": "Memory used vs max (per instance, 24h)"},
+        {"kind": "counter", "name": "redisobs_w_memory_util", "pos": [0, 30, 3, 3], "dataset": "redisobs_memory_utilization", "field": "used_pct", "agg": "AVG", "title": "Primary memory utilization (24h avg)", "format": "percent"}
+      ]
+    },
+    {
+      "id": "clients",
+      "title": "Connected clients",
+      "default": "na",
+      "na_reason": "Requires redis_connected_clients per instance. Note: each exporter adds one client connection to its target.",
+      "live": [
+        {"kind": "line", "name": "redisobs_w_clients", "pos": [6, 15, 6, 5], "dataset": "redisobs_clients_series", "x": {"field": "minute", "scale": "temporal", "display": "Time (minute)"}, "color": {"field": "target", "display": "Instance"}, "y": {"field": "connected_clients", "agg": "MAX", "display": "Connected clients"}, "title": "Connected clients (per instance, 24h)"}
+      ]
+    },
+    {
+      "id": "cache_ratio",
+      "title": "Cache hit/miss ratio",
+      "default": "na",
+      "na_reason": "Requires redis_keyspace_hits_total and redis_keyspace_misses_total from the primary exporter (keyspace stats; the exporter runs with REDIS_EXPORTER_CHECK_SINGLE_NAMESPACES='*').",
+      "live": [
+        {"kind": "counter", "name": "redisobs_w_hit_ratio", "pos": [9, 2, 3, 3], "dataset": "redisobs_keyspace_ratio", "field": "hit_ratio", "agg": "AVG", "title": "Cache hit ratio (primary, 24h)", "format": "percent"},
+        {"kind": "line", "name": "redisobs_w_hit_ratio_line", "pos": [3, 30, 9, 5], "dataset": "redisobs_keyspace_ratio", "x": {"field": "minute", "scale": "temporal", "display": "Time (minute)"}, "y": {"field": "hit_ratio", "agg": "AVG", "display": "Hit ratio"}, "title": "Cache hit ratio (primary, per minute)"}
+      ]
+    },
+    {
+      "id": "evictions",
+      "title": "Evictions",
+      "default": "na",
+      "na_reason": "Requires redis_evicted_keys_total per instance (deltas per minute; zero deltas are real zeros, absence of series is N/A).",
+      "live": [
+        {"kind": "line", "name": "redisobs_w_evictions", "pos": [0, 20, 6, 5], "dataset": "redisobs_evictions_series", "x": {"field": "minute", "scale": "temporal", "display": "Time (minute)"}, "color": {"field": "target", "display": "Instance"}, "y": {"field": "evicted", "agg": "SUM", "display": "Evicted keys"}, "title": "Evicted keys (per minute, per instance)"}
+      ]
+    },
+    {
+      "id": "latency",
+      "title": "Command latency",
+      "default": "na",
+      "na_reason": "Requires redis_commands_duration_seconds_total and redis_commands_total per command label from the primary exporter (avg seconds = duration delta / count delta). Verify both series names via verify.sql.",
+      "live": [
+        {"kind": "bar", "name": "redisobs_w_latency", "pos": [6, 20, 6, 5], "dataset": "redisobs_latency_by_cmd", "x": {"field": "cmd", "scale": "categorical", "display": "Command"}, "y": {"field": "avg_seconds", "display": "Avg seconds / command"}, "title": "Command latency — avg seconds per command (primary, 24h)"}
+      ]
+    },
+    {
+      "id": "celery",
+      "title": "Celery broker health and queue depth (PRIMARY-scoped)",
+      "default": "na",
+      "na_reason": "Requires the app /metrics series fraud_broker_reachable and fraud_celery_queue_depth (real Redis LLEN of the broker queues on the PRIMARY) scraped with the C2 metrics key and synced into the telemetry view. Broker health is deliberately distinct from replica health: the broker is always the primary.",
+      "live": [
+        {"kind": "counter", "name": "redisobs_w_broker_up", "pos": [6, 2, 3, 3], "dataset": "redisobs_broker_up_latest", "field": "is_up", "agg": "SUM", "title": "Celery broker reachable (PRIMARY)", "format": "count"},
+        {"kind": "line", "name": "redisobs_w_queue_depth", "pos": [6, 25, 6, 5], "dataset": "redisobs_celery_queue_series", "x": {"field": "minute", "scale": "temporal", "display": "Time (minute)"}, "color": {"field": "queue", "display": "Queue"}, "y": {"field": "queue_depth", "agg": "MAX", "display": "Queue depth"}, "title": "Celery queue depth (broker = primary Redis — distinct from replica health)"}
+      ]
+    },
+    {
+      "id": "instance_detail",
+      "title": "Instance detail drill-down",
+      "default": "na",
+      "na_reason": "No live telemetry view bound — the drill-down table needs at least one live series in the telemetry view.",
+      "live": [
+        {"kind": "table", "name": "redisobs_w_instance_detail", "pos": [0, 35, 12, 7], "dataset": "redisobs_instance_detail", "columns": [{"field": "role", "display": "Role"}, {"field": "target", "display": "Instance"}, {"field": "series", "display": "Series"}, {"field": "label", "display": "Label"}, {"field": "value", "display": "Latest value"}], "sort_desc": 4, "title": "Redis instance detail — latest sample per series (drill-down)"}
+      ]
+    },
+    {
+      "id": "kafka_events_audit",
+      "title": "Kafka event audit — topic-level (DB-side)",
+      "default": "na",
+      "na_reason": "kafka_events rows exist only when the consumer runs against a real broker; in dev Kafka is disabled by design (docs/KAFKA-INTEGRATION.md §9 — tests use embedded/fake transports), so the table exists but is empty and these widgets render N/A. This is the DELIVERY-side audit (consumer offsets recorded per consumed event); broker-side consumer LAG is NOT derivable from this table — it requires real broker metrics, which no environment here has (never fabricated). The operator must expose kafka_events in Databricks via the {{KAFKA_EVENTS_TABLE}} binding (see README).",
+      "live": [
+        {"kind": "counter", "name": "redisobs_w_kafka_events_24h", "pos": [0, 44, 3, 3], "dataset": "redisobs_kafka_topic_outcomes", "field": "events", "agg": "SUM", "title": "Kafka events consumed (24h)", "format": "count"},
+        {"kind": "table", "name": "redisobs_w_kafka_topic_outcomes", "pos": [0, 47, 3, 4], "dataset": "redisobs_kafka_topic_outcomes", "columns": [{"field": "topic", "display": "Topic"}, {"field": "outcome", "display": "Outcome"}, {"field": "events", "display": "Events"}], "sort_desc": 2, "title": "Events by topic × outcome (24h)"},
+        {"kind": "table", "name": "redisobs_w_kafka_topic_offsets", "pos": [3, 44, 3, 4], "dataset": "redisobs_kafka_topic_offsets", "columns": [{"field": "topic", "display": "Topic"}, {"field": "partition_id", "display": "Partition"}, {"field": "latest_offset", "display": "Latest consumed offset"}, {"field": "last_seen", "display": "Last event seen"}], "sort_desc": 3, "title": "Latest consumed offset per topic/partition"},
+        {"kind": "line", "name": "redisobs_w_kafka_dlq_trend", "pos": [6, 44, 6, 4], "dataset": "redisobs_kafka_dlq_trend", "x": {"field": "hour", "scale": "temporal", "display": "Hour (UTC)"}, "y": {"field": "dlq_events", "agg": "SUM", "display": "DLQ events"}, "title": "DLQ events per hour (24h) — spikes indicate poison/4xx storms"}
+      ]
+    }
+  ]
+}

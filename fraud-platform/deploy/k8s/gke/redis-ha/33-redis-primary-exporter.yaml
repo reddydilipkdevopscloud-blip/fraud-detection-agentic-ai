@@ -1,0 +1,75 @@
+# Metrics exporter for the EXISTING Redis primary — additive: the
+# primary Deployment/PVC/Service from 31-redis.yaml is NOT modified
+# (a sidecar would require editing it). This separate one-pod exporter
+# scrapes redis://redis:6379 and exposes Prometheus metrics on 9121:
+#   redis_up, redis_commands_processed_total (TPS),
+#   redis_memory_used_bytes, redis_connected_clients,
+#   redis_commands_duration_seconds (latency), evictions, keyspace
+#   hit/miss — the series the Platform Reliability dashboard consumes.
+# (Replica pods ship their OWN exporter sidecars in 32-redis-replicas.)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-primary-exporter
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: redis-metrics
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: redis-metrics
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-platform
+        app.kubernetes.io/component: redis-metrics
+      # No scrape annotations (removed 2026-12-08): GMP ignores
+      # prometheus.io/* — the PodMonitoring in 34- is the actual
+      # scrape trigger; 35- opens port 9121 to GMP.
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: redis-exporter
+          image: oliver006/redis_exporter:v1.66.0
+          env:
+            - name: REDIS_ADDR
+              value: redis://redis.fraud-platform.svc.cluster.local:6379
+            - name: REDIS_EXPORTER_CHECK_SINGLE_NAMESPACES
+              value: "*"  # per-DB keyspace stats (broker db0, backend db1)
+          ports:
+            - containerPort: 9121
+              name: metrics
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 9121
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 9121
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+# Scrape path (CORRECTED 2026-12-08): the original note below claimed
+# "scrape annotations + GMP allow-list suffice" — that was WRONG on
+# both counts: GMP does not read prometheus.io/* annotations, and the
+# only GMP allow-list (70-) covers api:8000, not 9121. Scraping works
+# via 34-podmonitoring-redis-exporters (selects this pod's `metrics`
+# port) plus the 9121 allow-list in 35-networkpolicy-redis-exporter.
+# Expose a Service only if an in-cluster Prometheus needs it instead.
+# apiVersion: v1
+# kind: Service
+# (intentionally omitted — PodMonitoring scrapes pods directly)

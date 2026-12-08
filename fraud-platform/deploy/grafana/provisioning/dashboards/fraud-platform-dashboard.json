@@ -172,6 +172,45 @@
           "legendFormat": "completed"
         }
       ]
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Redis exporter targets up (N/A — no exporter service in the dev compose stack)",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 36 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "targets": [
+        {
+          "expr": "up{job=\"redis-exporters\"}",
+          "legendFormat": "{{instance}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Kafka events by outcome (DB-side; series present only when Kafka is enabled)",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 36 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "targets": [
+        {
+          "expr": "sum by (outcome) (rate(fraud_kafka_events[5m]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Kafka minutes since last consumed (N/A when Kafka disabled)",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 43 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "targets": [
+        {
+          "expr": "(time() - fraud_kafka_last_consumed_unixtime) / 60",
+          "legendFormat": "minutes since last consumed event"
+        }
+      ]
     }
   ]
 }

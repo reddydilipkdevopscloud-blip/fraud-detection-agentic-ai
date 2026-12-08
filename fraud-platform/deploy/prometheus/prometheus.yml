@@ -6,6 +6,13 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+# Alerting rules (deploy/prometheus/alerts.yml, mounted read-only into the
+# container via docker-compose ./prometheus:/etc/prometheus:ro). A rule over
+# a series that does not exist in a given environment simply never fires —
+# absent series mean inactive rules, never fabricated telemetry.
+rule_files:
+  - /etc/prometheus/alerts.yml
+
 scrape_configs:
   - job_name: prometheus
     static_configs:
@@ -13,5 +20,33 @@ scrape_configs:
 
   - job_name: fraud-api
     metrics_path: /metrics
+    # C2: /metrics requires a scraper key when FRAUD_METRICS_API_KEYS is
+    # set — the key is injected via the FRAUD_METRICS_API_KEY env var
+    # (NEVER committed; export it before starting the stack).
+    authorization:
+      credentials: ${FRAUD_METRICS_API_KEY}
     static_configs:
       - targets: ["api:8000"]
+
+  # Redis exporters (oliver006/redis_exporter, :9121) — primary + replicas.
+  # The docker-compose dev stack runs NO exporter container, so this target
+  # stays DOWN (visible in the Prometheus UI) until an operator adds the
+  # service — same honest convention as the fraud-api target above. On GKE,
+  # exporter scraping is configured by 34-podmonitoring-redis-exporters.yaml
+  # (GMP PodMonitoring), NOT by this file; this job covers the compose stack.
+  - job_name: redis-exporters
+    static_configs:
+      - targets: ["redis-exporter:9121"]
+
+  # Deliberately NOT configured (honest N/A — do not invent):
+  # - PostgreSQL exporter: no postgres_exporter service exists in the stack
+  #   and none is provisioned; add a target only if the operator installs and
+  #   configures one.
+  # - Kafka broker/JMX scrape: no real broker exists in any environment here
+  #   (Kafka disabled by design — docs/KAFKA-INTEGRATION.md §9). Kafka
+  #   delivery outcomes are visible DB-side via the API /metrics gauges
+  #   (fraud_kafka_events{outcome}, fraud_kafka_last_consumed_unixtime),
+  #   present only when the consumer runs against a real broker.
+  # - Celery worker/beat: instrumented through the api /metrics endpoint
+  #   (fraud_celery_queue_depth = real Redis LLEN, fraud_broker_reachable);
+  #   there is no separate worker exporter, so no dedicated scrape job.

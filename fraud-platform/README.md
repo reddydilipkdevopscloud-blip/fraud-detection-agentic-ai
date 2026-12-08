@@ -4,7 +4,7 @@ Production-style real-time banking fraud detection platform —
 complete pipeline from PaySim simulation to a human investigator
 console with an auditable decision trail.
 
-**All 11 phases implemented and tested (175 tests passing + 1 live-
+**All 11 phases implemented and tested (214 tests passed + 1 live-
 Databricks skip, executed against real PostgreSQL).**
 
 ## Architecture (as built)
@@ -62,7 +62,8 @@ cd deploy
 cp .env.example .env                  # edit values
 docker compose --env-file .env up -d --build
 # API       http://localhost:8000/health  (+ /console, /metrics)
-# Grafana   http://localhost:3000          (admin/admin, demo)
+# Grafana   http://localhost:3000          (admin credentials from
+#                                       GRAFANA_ADMIN_USER/_PASSWORD in .env)
 # Prometheus http://localhost:9090
 ```
 
@@ -93,15 +94,23 @@ Lakebase both work.
 | --- | --- | --- | --- |
 | GET | /health | none | liveness |
 | GET | /ready | none | readiness (DB round-trip) |
-| GET | /metrics | none | Prometheus exposition |
+| GET | /metrics | metrics key (X-Metrics-Key or Bearer) | Prometheus exposition |
 | POST | /v1/transactions | X-API-Key | ingest (idempotent; 201 new / 200 replay) |
-| GET | /v1/transactions/{id} | X-API-Key | fetch one |
-| GET | /v1/reviews | X-API-Key | review queue (AWAITING_REVIEW) |
-| GET | /v1/reviews/history | X-API-Key | past human decisions |
-| GET | /v1/reviews/{investigation_id} | X-API-Key | full case file |
-| POST | /v1/reviews/{investigation_id}/decision | X-API-Key | human APPROVE/DECLINE/ESCALATE |
+| GET | /v1/transactions/{id} | X-API-Key (ingest) | fetch one |
+| GET | /v1/reviews | reviewer key (X-API-Key) | review queue (AWAITING_REVIEW) |
+| GET | /v1/reviews/history | reviewer key (X-API-Key) | past human decisions |
+| GET | /v1/reviews/{investigation_id} | reviewer key (X-API-Key) | full case file |
+| POST | /v1/reviews/{investigation_id}/decision | reviewer key (X-API-Key) | human APPROVE/DECLINE/ESCALATE |
+
+Review endpoints send the X-API-Key header but authenticate against
+`FRAUD_REVIEWER_API_KEYS` (C1) — a separate set from ingestion keys; the
+authenticated key identity is recorded as the decision's reviewer.
 
 See docs/ for the full picture: [ARCHITECTURE](docs/ARCHITECTURE.md) ·
 [API](docs/API.md) · [DEPLOYMENT](docs/DEPLOYMENT.md) ·
 [SECURITY](docs/SECURITY.md) · [OPERATIONS](docs/OPERATIONS.md) ·
+[WINDOWS-RUNBOOK](docs/WINDOWS-RUNBOOK.md) (first local startup) ·
+[RECOVERY](docs/RECOVERY.md) (workspace-independent recovery) ·
+[DATABRICKS-LIVE-INTEGRATIONS](docs/DATABRICKS-LIVE-INTEGRATIONS.md)
+(approval-gated activation) ·
 [IMPLEMENTATION_TRACKER](IMPLEMENTATION_TRACKER.md)

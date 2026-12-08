@@ -1,0 +1,147 @@
+# Redis READ REPLICAS — additive HA/read-scaling layer (Redis read
+# scaling initiative). The EXISTING single-instance Redis from
+# 31-redis.yaml stays UNCHANGED as the PRIMARY: same Deployment, same
+# PVC `redis-data` (AOF broker queue preserved), same Service `redis`
+# — so Celery broker/backend URLs and all app behavior are identical
+# until you opt in.
+#
+# This file adds two ephemeral read replicas of that primary:
+#   * replicas run `--replicaof redis.<namespace>.svc.cluster.local`
+#     (the existing primary Service — stable DNS, reconnects on primary
+#     pod restart automatically);
+#   * `--replica-read-only yes` and NO persistent volume: replicas are
+#     disposable and re-sync from the primary on restart (only the
+#     primary's AOF is authoritative for broker data);
+#   * distinct label `component: redis-replica` so the existing Service
+#     `redis` NEVER routes writes to a replica;
+#   * `redis-replicas` Service = the app's read endpoint; the headless
+#     Service gives stable pod DNS for per-replica monitoring and the
+#     documented promotion (failover) runbook.
+# No PVC, Secret or Service is modified or deleted by this file.
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-replicas-headless
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: redis-replica
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: redis-replica
+  ports:
+    - port: 6379
+      name: redis
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-replicas  # app read endpoint (FRAUD_REDIS_READ_URLS)
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: redis-replica
+spec:
+  selector:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: redis-replica
+  ports:
+    - port: 6379
+      name: redis
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: fraud-platform-redis-replicas
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: redis-replica
+spec:
+  # Configurable replica count: `kubectl -n fraud-platform scale
+  # statefulset fraud-platform-redis-replicas --replicas=N` (topology-
+  # aware manual scaling — see README; HPA is deliberately NOT used).
+  replicas: 2
+  serviceName: redis-replicas-headless
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: redis-replica
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-platform
+        app.kubernetes.io/component: redis-replica
+      # No scrape annotations (removed 2026-12-08): the removed claim
+      # that "NetworkPolicies in 70 allow the gmp-labeled probes" was
+      # wrong for 9121 (70- covers api:8000 only). GMP ignores
+      # prometheus.io/* anyway — the PodMonitoring in 34- triggers the
+      # scrape of the metrics sidecar (port 9121), allowed by 35-.
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 20
+      containers:
+        - name: redis
+          image: redis:7-alpine  # same image as the primary
+          args:
+            - redis-server
+            - --replicaof
+            - redis.fraud-platform.svc.cluster.local
+            - "6379"
+            - --replica-read-only
+            - "yes"
+            # replicas keep NO local persistence: restart = full resync
+            # from the primary (the only authoritative store)
+          ports:
+            - containerPort: 6379
+              name: redis
+          # Readiness = replication LINK is healthy (not just PING): a
+          # replica that lost its primary answers PING but serves STALE
+          # data — it must leave the redis-replicas Service endpoints
+          # until master_link_status:up again (staleness gate).
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - "redis-cli info replication | grep -q 'master_link_status:up'"
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+        - name: redis-exporter  # per-replica metrics (replication lag, TPS...)
+          image: oliver006/redis_exporter:v1.66.0
+          env:
+            - name: REDIS_ADDR
+              value: redis://localhost:6379
+          ports:
+            - containerPort: 9121
+              name: metrics
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 100m, memory: 64Mi }
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+# Egress to the primary is namespace-internal; the default-deny
+# policies already permit same-namespace traffic — nothing new needed.
+# (Replicas dial redis:6379 OUTBOUND; NetworkPolicies here are Ingress.)

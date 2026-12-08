@@ -1,0 +1,98 @@
+# Orchestration fragment (U5) — Declarative Automation Bundle resources.
+#
+# Status: AUTHORED, NOT DEPLOYED. This is a FRAGMENT: a `resources:`
+# mapping the operator merges into the PROD workspace bundle (target
+# workspace 7474654746348484) — it is not a standalone bundle and was
+# never deployed from the dev workspace. Implements
+# `docs/MLOPS-UPGRADE-AUDIT.md` §7.2 item 5: Pipeline 2 gated on
+# Pipeline 1 gold success (task-level depends_on inside ONE job),
+# Pipeline 3 independent, retries, failure notifications, safe
+# reruns (max_concurrent_runs: 1).
+#
+# TODO-PROD (resolve before `bundle validate` in prod):
+# * The existing Bronze/Silver/Gold tasks are [UNVERIFIED-PROD] — if
+#   they live in an existing job, wrap them with `run_job` task types
+#   instead of redefining them here; DO NOT create a second source of
+#   truth for the medallion layers.
+# * Set the real notebook paths after importing the U1–U4 notebooks,
+#   the job cluster, and the notification email.
+
+resources:
+  jobs:
+    # ONE job = the P1→DQ-gate→P2 chain. Task depends_on is the gate:
+    # p2_gated_retrain runs ONLY after p1_dq_gate succeeds, and the
+    # gate FAILS the job when any DQ expectation fails — a bad gold
+    # batch can never train a model.
+    pipeline1_to_2_chain:
+      name: fraud-pipeline1-dq-gate-retrain
+      max_concurrent_runs: 1            # safe reruns: no overlap
+      email_notifications:
+        on_failure:
+          - fraud-platform-ops@example.com   # TODO-PROD
+      tasks:
+        - task_key: p1_bronze_ingest
+          # The U2 incremental ingestion notebook (bounded pass).
+          notebook_task:
+            notebook_path: /Repos/fraud-platform/pipeline1/ingestion_incremental   # TODO-PROD
+            base_parameters:
+              mode: batch
+          timeout_seconds: 3600
+          max_retries: 1                 # one retry for transient stream
+                                     # failures (Jobs API 2.2 task field,
+                                     # verified against /api/2.2/jobs/create
+                                     # schema; the original `retries:` was NOT
+                                     # a valid field and would be silently
+                                     # dropped — bundle-validate finding
+                                     # 2026-12-08)
+        - task_key: p1_dq_gate
+          # Runs the U1 health report and FAILS on any FAIL row —
+          # the reconciliation + duplicate expectations.
+          sql_task:
+            warehouse_id: ""              # TODO-PROD SQL warehouse
+            file:
+              source: WORKSPACE
+            # TODO-PROD: point at a small gate SQL/notebook asserting
+            # `SELECT count(*) FROM fraud_detection.dq.health_report
+            #  WHERE status = 'FAIL'` == 0, else raise. Pass the run_id as
+            # a MAP-form `parameters:` entry when that SQL is authored —
+            # bundles require map form, not a sequence (bundle-validate
+            # finding 2026-12-08).
+          depends_on:
+            - task_key: p1_bronze_ingest
+          max_retries: 0                 # a failed gate must NOT retry blind
+        - task_key: p2_gated_retrain
+          # The U3 gated training notebook. Bounded input; a FAILED gate
+          # inside registers nothing; endpoint is NEVER auto-updated.
+          notebook_task:
+            notebook_path: /Repos/fraud-platform/pipeline2/training_gates       # TODO-PROD
+          depends_on:
+            - task_key: p1_dq_gate
+          max_retries: 0
+
+    # Pipeline 3 is independent of P1/P2 by design (audit §7.2 item 5).
+    pipeline3_rag_ops:
+      name: fraud-pipeline3-rag-operations
+      max_concurrent_runs: 1
+      email_notifications:
+        on_failure:
+          - fraud-platform-ops@example.com   # TODO-PROD
+      schedule:
+        quartz_cron_expression: "0 6 * * *"  # daily 06:00 — TODO-PROD
+        timezone_id: UTC
+      tasks:
+        - task_key: p3_rag_scan_and_eval
+          notebook_task:
+            notebook_path: /Repos/fraud-platform/pipeline3/rag_operations       # TODO-PROD
+          timeout_seconds: 1800
+          max_retries: 1
+
+# Operator procedure (prod):
+# 1. Import the U1–U4 notebooks + this fragment into the prod bundle.
+# 2. Resolve every TODO-PROD (paths, warehouse, email, existing-job
+#    wrapping, schedule).
+# 3. `databricks bundle validate` then `bundle deploy -t <prod-target>`
+#    — from the PROD workspace only (this fragment was never deployed
+#    from dev; claiming otherwise would be false).
+# Rollback: `bundle destroy` / delete the two jobs — the underlying
+# notebooks, tables and endpoints are untouched (jobs are wrappers).
+#

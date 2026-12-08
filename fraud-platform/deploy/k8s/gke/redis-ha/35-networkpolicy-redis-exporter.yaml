@@ -1,0 +1,34 @@
+# GMP scrape ingress for the Redis exporters (additive).
+#
+# Why this file exists (audit 2026-12-08): the namespace default-deny
+# (70-networkpolicies.yaml) blocks unsolicited traffic, and its only GMP
+# allow-list (allow-gmp-metrics-ingress) selects component=api on port
+# 8000 — the exporters' port 9121 was NOT covered, so GMP scrapes were
+# blocked even with a PodMonitoring present.
+#
+# Least-privilege mirror of the api rule: same GMP source namespace
+# selectors, scoped to the two exporter-bearing components and to
+# TCP 9121 only. No other ingress is opened.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gmp-redis-exporter-ingress
+  namespace: fraud-platform
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [redis-metrics, redis-replica]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              gke.io/managed-by: gmp  # GMP namespaces carry this label
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gmp-system
+      ports:
+        - protocol: TCP
+          port: 9121
