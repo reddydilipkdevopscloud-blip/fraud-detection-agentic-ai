@@ -1,11 +1,14 @@
 # fraud-platform
+> **Canonical platform.** `fraud-platform/` is this repository's canonical
+> implementation; the root `fraud_agent` Databricks App is the retained
+> agentic front-end. See the repository [README.md](../README.md) for the
+> full map.
 
 Production-style real-time banking fraud detection platform —
 complete pipeline from PaySim simulation to a human investigator
 console with an auditable decision trail.
 
-**All 11 phases implemented and tested (214 tests passed + 1 live-
-Databricks skip, executed against real PostgreSQL).**
+**All 11 phases implemented and tested (200 tests passed + 81 environment-gated skips on the integration branch; live-infrastructure validation is separately approval-gated).**
 
 ## Architecture (as built)
 
@@ -111,6 +114,6 @@ See docs/ for the full picture: [ARCHITECTURE](docs/ARCHITECTURE.md) ·
 [SECURITY](docs/SECURITY.md) · [OPERATIONS](docs/OPERATIONS.md) ·
 [WINDOWS-RUNBOOK](docs/WINDOWS-RUNBOOK.md) (first local startup) ·
 [RECOVERY](docs/RECOVERY.md) (workspace-independent recovery) ·
-[DATABRICKS-LIVE-INTEGRATIONS](docs/DATABRICKS-LIVE-INTEGRATIONS.md)
+DATABRICKS-LIVE-INTEGRATIONS (doc pending import approval on this branch)
 (approval-gated activation) ·
 [IMPLEMENTATION_TRACKER](IMPLEMENTATION_TRACKER.md)

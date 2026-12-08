@@ -1,4 +1,8 @@
 # CI/CD — Fraud Detection Agent
+> **Scope note (repository consolidation, 2026-12):** this document covers the
+> **Agentic AI application** at the repository root (`fraud_agent`). The canonical
+> platform implementation lives in [fraud-platform/](fraud-platform/README.md); see the
+> repository [README.md](README.md) for the full map.
 
 Status 2026-12-02: the `fraud_agent` workspace folder is **not yet
 connected to a Git repository**, so the workflow files below are

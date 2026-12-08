@@ -1771,3 +1771,26 @@ pre-existing `workspace.fraud_detection` untouched):
   authorization; DEVELOPMENT_COMPLETION_REPORT.md addendum appended.
 - Still true: no prod contact; no broker/paid infra; no CI/CD; controlled data
   only; PRODUCTION HANDOVER REQUIRED for everything living only in prod.
+
+
+---
+
+## 2026-12-08 — Repository consolidation (integration/dec-2026-transfer)
+
+- Consolidation commit on the integration branch: `fraud-platform/` confirmed
+  as the CANONICAL platform; the root `fraud_agent` Databricks App is RETAINED
+  as the deployed agentic front-end (own docs/tests/CI; own pinned runtime
+  `langgraph==1.0.10` + `langgraph-prebuilt==1.0.8`; platform lock stays
+  `langgraph==1.2.25` per the >=1.1,<2 interrupt-safety invariant — pins are
+  deliberately NOT unified).
+- New authoritative root README.md (repository map, both components, config
+  separation, split CI, manual-gated deploy, pending decisions).
+- Scope banners added to the six agent docs; canonical banner added to the
+  platform README; stale test-count line corrected to the verified branch
+  state; the one broken doc link (DATABRICKS-LIVE-INTEGRATIONS — doc pending
+  import approval) de-linked.
+- New regression suite `tests/unit/test_repo_integration.py`: canonical file
+  presence, Lakeview JSON validity, retained agent files, repo-wide doc link
+  integrity, placeholder-only env templates.
+- Untouched: agent code, both lockfiles, protected k8s files (Stage A edits
+  remain uncommitted and separate), migrations, production resources.
