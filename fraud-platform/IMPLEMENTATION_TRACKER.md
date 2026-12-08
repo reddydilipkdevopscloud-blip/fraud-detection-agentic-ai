@@ -1876,3 +1876,16 @@ pre-existing `workspace.fraud_detection` untouched):
 - **Untouched**: production databases (no migration executed), deploy/k8s
   protected manifests, .github workflows, fraud_agent app, DAB fragments,
   lockfiles; main not modified; PR #1 not merged.
+
+
+## 2026-12-08 — Development deployment preparation (deployment phase, branch deployment/dev off merged main b8505ef)
+
+PR #1 merged into main (b8505eff281eb57a298dcde1a6dc521accd0d84e); deployment phase started.
+
+- **Topology audit (from merged main)**: base manifests 00-09 (namespace+Istio-injection label, configmap, secrets template, api/worker/beat deployments, migrate job, RBAC, default-deny NP, nginx Ingress+HPA, in-cluster Redis AOF+PVC), single multi-role Dockerfile (python:3.12-slim, lockfile install, uid 10001), fraud-platform CI (lint/test/build-validation push:false/audit), deploy.yml (Databricks-App packaging only). Gaps vs a working dev deployment: no image push path (CI builds but never pushes; manifests carry `fraud-platform:latest` placeholders), no CD workflow, no dev overlay (base is production-oriented: provider=serving with the deleted endpoint, external managed DB), no GMP scrape config, no PDB, no Istio edge (nginx Ingress predates the Istio cluster), no GKE runbook.
+- **New dev overlay** `fraud-platform/deploy/k8s/overlays/dev/` (base manifests untouched): kustomization (namespace fraud-platform-dev, AR digest image pin, configmap→development+mock provider per allow_mock_in_production=False guard, api/worker replicas 1, NP allows istio-system+gmp-system), 00-namespace-dev.yaml, 10-istio-gateway.yaml (Gateway+VirtualService, external /metrics answered 404), 11-podmonitoring.yaml (keyless GMP scrape — FRAUD_METRICS_API_KEYS intentionally unset in dev secret), 12-pdb.yaml, 20-postgres-dev.yaml (DEV-ONLY in-cluster postgres:16 — base keeps Postgres external), 02-secrets-dev.template.yaml (REPLACE_ME-only).
+- **New CD workflow** `.github/workflows/fraud-platform-cd.yml`: manual workflow_dispatch only, `dev` environment (required reviewers), WIF keyless auth (id-token: write), build+push to Artifact Registry (tags dev + sha-<sha>), `apply` input defaults FALSE (prep mode = build/push/render/dry-run, no cluster changes), opt-in apply does ordered rollout: namespace → secret preflight → delete stale migrate Job → server dry-run → apply -k → wait migrate+rollouts → /health+/ready smoke exec → rollback hints.
+- **CI addition**: `validate-k8s` job in fraud-platform-ci.yml — kustomize build of the dev overlay + rendered-output assertions + client dry-run.
+- **Docs**: docs/GKE_DEPLOYMENT.md (prerequisites: AR repo, WIF provider, dev env vars, Istio gateway/GMP, one-time dev secret; CD usage; manual fallback; rollback; reset).
+- **Tests**: new tests/unit/test_deploy_overlay.py (overlay structure, dev semantics, placeholder discipline, base glob unchanged, CD workflow gates: dispatch-only, dev environment, WIF, digest pin, opt-in apply, secret preflight ordering).
+- **Constraints honored**: no production resource modified, no live database migrations executed, no paid infrastructure provisioned, no deployment executed (all application is behind explicit owner approval), integration branch retained, workspace clone read-only (all work in /tmp/fp-work).

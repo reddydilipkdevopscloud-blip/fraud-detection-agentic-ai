@@ -1,0 +1,114 @@
+# Development overlay — fraud-platform on the shared GKE cluster.
+#
+# What dev changes vs the base manifests (deploy/k8s/00-09):
+#   * namespace  -> fraud-platform-dev (00-namespace-dev.yaml; the base
+#                   00-namespace.yaml is NOT included)
+#   * one image  -> pinned Artifact Registry digest (set by the CD
+#                   workflow via `kustomize edit set image`)
+#   * scoring    -> mock provider (dev has no model-serving endpoint;
+#                   get_provider() fails closed in production — mock is
+#                   allowed with FRAUD_ENVIRONMENT=development)
+#   * replicas   -> api 1, worker 1 (dev does not need HA/HPA)
+#   * ingress    -> Istio Gateway + VirtualService (08-ingress-hpa is
+#                   intentionally NOT included: its nginx-class Ingress
+#                   belongs to the pre-Istio topology)
+#   * database   -> in-cluster dev PostgreSQL 16 (20-postgres-dev.yaml;
+#                   the base manifests keep Postgres external/managed —
+#                   that stays true for production)
+#   * monitoring -> GMP PodMonitoring scrapes /metrics keylessly
+#                   (dev-only: FRAUD_METRICS_API_KEYS left UNSET in the
+#                   dev secret; the VirtualService 404s external /metrics)
+#
+# NOT included on purpose:
+#   * ../../00-namespace.yaml — replaced by 00-namespace-dev.yaml.
+#   * ../../02-secrets.template.yaml — templates are never applied; the
+#     real `fraud-platform-secrets` is created once in the dev namespace
+#     from 02-secrets-dev.template.yaml (see docs/GKE_DEPLOYMENT.md).
+#   * ../../08-ingress-hpa.yaml — replaced by 10-istio-gateway.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: fraud-platform-dev
+
+resources:
+  - 00-namespace-dev.yaml
+  - ../../01-configmap.yaml
+  - ../../03-api-deployment.yaml
+  - ../../04-worker-deployment.yaml
+  - ../../05-migrate-job.yaml
+  - ../../06-rbac.yaml
+  - ../../07-networkpolicy.yaml
+  - ../../09-redis.yaml
+  - 10-istio-gateway.yaml
+  - 11-podmonitoring.yaml
+  - 12-pdb.yaml
+  - 20-postgres-dev.yaml
+
+# The base manifests carry `image: fraud-platform:latest` placeholders.
+# CD pins the exact digest before every apply:
+#   kustomize edit set image fraud-platform=\
+#     asia-south1-docker.pkg.dev/<PROJECT>/fraud-platform/fraud-platform-api@sha256:<digest>
+images:
+  - name: fraud-platform
+    newName: asia-south1-docker.pkg.dev/REPLACE_ME_GCP_PROJECT_ID/fraud-platform/fraud-platform-api
+    newTag: dev
+
+patches:
+  # Dev semantics: development environment + mock scoring provider.
+  # Strategic-merge on ConfigMap data merges only these keys in.
+  - target:
+      kind: ConfigMap
+      name: fraud-platform-config
+    patch: |-
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: fraud-platform-config
+      data:
+        FRAUD_ENVIRONMENT: development
+        FRAUD_SCORING_PROVIDER: mock
+
+  # Dev runs a single api / worker replica (no HPA in this overlay).
+  - target:
+      kind: Deployment
+      name: fraud-platform-api
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target:
+      kind: Deployment
+      name: fraud-platform-worker
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+
+  # Dev ingress paths: Istio gateway (10-istio-gateway.yaml) instead of
+  # the base ingress-nginx-only rule, plus GMP managed collection (the
+  # gmp-system namespace holds the managed scrape collectors).
+  # If this cluster's Istio ingress gateway runs in a namespace other
+  # than istio-system, replace istio-system below.
+  - target:
+      kind: NetworkPolicy
+      name: allow-api-ingress
+    patch: |-
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: allow-api-ingress
+      spec:
+        ingress:
+          - from:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: ingress-nginx
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: istio-system
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: gmp-system
+            ports:
+              - protocol: TCP
+                port: 8000

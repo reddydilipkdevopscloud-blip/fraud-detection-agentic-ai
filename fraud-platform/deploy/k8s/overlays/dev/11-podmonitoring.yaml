@@ -1,0 +1,28 @@
+# Google Managed Prometheus scrape config for the dev API pods
+# (audit item G4: with only the default-deny NetworkPolicy, GMP had no
+# way to scrape — this PodMonitoring plus the gmp-system allow rule in
+# kustomization.yaml fix that).
+#
+# DEV-ONLY KEYLESS SCRAPE: FRAUD_METRICS_API_KEYS is intentionally left
+# UNSET in the dev secret (development + unset keys = /metrics open),
+# so no auth is configured here. The endpoint is reachable only from
+# gmp-system and the gateway namespaces (NetworkPolicy) and the Istio
+# VirtualService 404s external /metrics. Production MUST set metrics
+# keys and carry the auth material in its own scrape config.
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: fraud-platform-api
+  namespace: fraud-platform-dev
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: monitoring
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: api
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s

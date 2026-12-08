@@ -1,0 +1,17 @@
+# Development namespace. Applied FIRST (before the Secret and the
+# kustomize overlay) so the one-time dev secret has a home — see
+# docs/GKE_DEPLOYMENT.md. Carries the same Istio sidecar-injection
+# decision as the base 00-namespace.yaml.
+#
+# PREREQUISITE: confirm whether this cluster's Istio runs in sidecar
+# or ambient mode before relying on the injected sidecar. In sidecar
+# mode this label injects envoy into every pod in the namespace; in
+# ambient mode remove the label — ambient captures traffic without
+# per-pod sidecars.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fraud-platform-dev
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    istio-injection: enabled

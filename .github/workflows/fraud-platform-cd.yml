@@ -1,0 +1,210 @@
+# GATED development CD — fraud-platform on GKE.
+#
+# SECURITY MODEL:
+#   - Runs ONLY via workflow_dispatch (a human clicks Run in the
+#     Actions tab). NEVER on push, PR, or schedule.
+#   - Targets the `dev` GitHub environment: configure it with REQUIRED
+#     REVIEWERS (Settings -> Environments -> dev -> Required reviewers)
+#     so every run stalls until an approver explicitly approves.
+#   - The `apply` input defaults to FALSE: a default run builds and
+#     pushes the image, renders the overlay, runs a client dry-run, and
+#     STOPS. Only an explicit apply=true run touches the cluster.
+#   - Deploys only the DEV overlay (namespace fraud-platform-dev):
+#     in-cluster dev PostgreSQL, mock scoring, single replicas. The
+#     production rollout remains a separate, explicitly-approved change.
+#   - Never creates Databricks resources, never provisions paid
+#     infrastructure, and never runs migrations against anything but
+#     the in-cluster throwaway dev database.
+#
+# REQUIRED repo/dev-environment variables (docs: fraud-platform/docs/GKE_DEPLOYMENT.md):
+#   GCP_PROJECT_ID      GCP project that owns the AR repo + cluster
+#   GCP_LOCATION        Artifact Registry location (e.g. asia-south1)
+#   GCP_WIF_PROVIDER    Workload Identity Federation provider (keyless)
+#   GCP_DEPLOY_SA       deploy service account (AR writer + GKE access)
+#   GKE_CLUSTER         cluster name
+#   GKE_LOCATION        cluster region or zone
+#
+# ROLLOUT NOTE (dev): `kubectl apply -k` starts the migrate Job and the
+# Deployments at the same time. First-deploy pods may restart until
+# alembic finishes (readiness only checks SELECT 1; worker tasks retry).
+# The Job is deleted first on every apply because Job specs are immutable.
+
+name: fraud-platform CD (dev)
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Apply to the cluster (false = build, push, render + dry-run only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write  # Workload Identity Federation — no static cloud keys
+
+concurrency:
+  group: cd-dev
+  cancel-in-progress: false
+
+jobs:
+  build-push:
+    name: Build + push image to Artifact Registry
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fail fast on missing configuration
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_LOCATION: ${{ vars.GCP_LOCATION }}
+          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          GCP_DEPLOY_SA: ${{ vars.GCP_DEPLOY_SA }}
+        run: |
+          missing=0
+          for v in GCP_PROJECT_ID GCP_LOCATION GCP_WIF_PROVIDER GCP_DEPLOY_SA; do
+            val="${!v}"
+            if [ -z "$val" ]; then
+              echo "::error::$v is not set (repo or dev-environment variables — see fraud-platform/docs/GKE_DEPLOYMENT.md)"
+              missing=1
+            fi
+          done
+          [ "$missing" -eq 0 ]
+
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Authorize docker for Artifact Registry
+        run: gcloud auth configure-docker ${{ vars.GCP_LOCATION }}-docker.pkg.dev
+
+      - id: image
+        name: Compose full image reference
+        env:
+          GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+          GCP_LOCATION: ${{ vars.GCP_LOCATION }}
+        run: echo "image=${GCP_LOCATION}-docker.pkg.dev/${GCP_PROJECT_ID}/fraud-platform/fraud-platform-api" >> "$GITHUB_OUTPUT"
+
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./fraud-platform
+          file: ./fraud-platform/deploy/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.image.outputs.image }}:dev
+            ${{ steps.image.outputs.image }}:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Render + opt-in apply the dev overlay
+    needs: build-push
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Fetch GKE credentials
+        uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: ${{ vars.GKE_CLUSTER }}
+          location: ${{ vars.GKE_LOCATION }}
+
+      - name: Install kustomize
+        run: |
+          curl -sfL "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+          kustomize version
+
+      - name: Pin the built digest into the dev overlay
+        working-directory: fraud-platform/deploy/k8s/overlays/dev
+        run: |
+          kustomize edit set image fraud-platform="${{ needs.build-push.outputs.image }}@${{ needs.build-push.outputs.digest }}"
+          kustomize build . | grep -m1 'image: ${{ needs.build-push.outputs.image }}@'
+
+      - name: Render the overlay (fail on any patch/structure error)
+        run: |
+          kustomize build fraud-platform/deploy/k8s/overlays/dev > rendered-dev.yaml
+          # every namespaced object must land in the DEV namespace
+          ! grep -q 'namespace: fraud-platform$' rendered-dev.yaml
+          # dev semantics present in the rendered output
+          grep -q 'FRAUD_ENVIRONMENT: development' rendered-dev.yaml
+          grep -q 'FRAUD_SCORING_PROVIDER: mock' rendered-dev.yaml
+          grep -q 'directResponse' rendered-dev.yaml
+          grep -q 'kind: PodMonitoring' rendered-dev.yaml
+          grep -q 'kind: PodDisruptionBudget' rendered-dev.yaml
+          echo "rendered $(grep -c '^kind:' rendered-dev.yaml) resources"
+
+      - name: Client dry-run (prep mode validation)
+        run: kubectl apply --dry-run=client -k fraud-platform/deploy/k8s/overlays/dev
+
+      # ---------------- everything below only runs with apply=true ----------------
+
+      - name: Apply the dev namespace
+        if: ${{ inputs.apply }}
+        run: kubectl apply -f fraud-platform/deploy/k8s/overlays/dev/00-namespace-dev.yaml
+
+      - name: Preflight - dev secret must exist before any workload starts
+        if: ${{ inputs.apply }}
+        run: |
+          if ! kubectl -n fraud-platform-dev get secret fraud-platform-secrets > /dev/null 2>&1; then
+            echo "::error::Secret fraud-platform-secrets is missing in namespace fraud-platform-dev."
+            echo "::error::One-time setup (docs/GKE_DEPLOYMENT.md): fill fraud-platform/deploy/k8s/overlays/dev/02-secrets-dev.template.yaml and"
+            echo "::error::  kubectl apply -n fraud-platform-dev -f <filled-file>  — then re-run this workflow."
+            exit 1
+          fi
+
+      - name: Apply the dev overlay (ordered)
+        if: ${{ inputs.apply }}
+        run: |
+          # Job specs are immutable: drop the completed migrate Job first
+          kubectl -n fraud-platform-dev delete job fraud-platform-migrate --ignore-not-found
+          # validate against real admission webhooks before mutating
+          kubectl apply --dry-run=server -k fraud-platform/deploy/k8s/overlays/dev
+          kubectl apply -k fraud-platform/deploy/k8s/overlays/dev
+          kubectl -n fraud-platform-dev wait --for=condition=complete job/fraud-platform-migrate --timeout=600s
+          kubectl -n fraud-platform-dev wait --for=condition=available deploy/fraud-platform-api --timeout=300s
+          kubectl -n fraud-platform-dev wait --for=condition=available deploy/fraud-platform-worker --timeout=300s
+          kubectl -n fraud-platform-dev wait --for=condition=available deploy/fraud-platform-beat --timeout=300s
+          kubectl -n fraud-platform-dev wait --for=condition=available deploy/fraud-platform-postgres-dev --timeout=300s
+
+      - name: Smoke test (/health and /ready from inside the cluster)
+        if: ${{ inputs.apply }}
+        run: |
+          kubectl -n fraud-platform-dev exec deploy/fraud-platform-api -- \
+            python -c "import urllib.request as u; print('health:', u.urlopen('http://127.0.0.1:8000/health', timeout=5).status); print('ready:', u.urlopen('http://127.0.0.1:8000/ready', timeout=10).status)"
+
+      - name: Rollback hint (only after an applied rollout)
+        if: ${{ inputs.apply && failure() }}
+        run: |
+          echo "Rollback: kubectl -n fraud-platform-dev rollout undo deploy/fraud-platform-api"
+          echo "          kubectl -n fraud-platform-dev rollout undo deploy/fraud-platform-worker"
+          echo "Image tag sha-${{ github.sha }} remains in Artifact Registry for pinning."
+
+      - name: Prep-mode summary (nothing was applied)
+        if: ${{ !inputs.apply }}
+        run: |
+          echo "=============================================================="
+          echo "PREPARATION COMPLETE — nothing was applied to the cluster."
+          echo "Image pushed: ${{ needs.build-push.outputs.image }}@${{ needs.build-push.outputs.digest }}"
+          echo "Re-run this workflow with apply=true to roll out."
+          echo "=============================================================="

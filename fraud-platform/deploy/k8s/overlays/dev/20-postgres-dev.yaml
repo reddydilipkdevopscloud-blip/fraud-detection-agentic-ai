@@ -1,0 +1,127 @@
+# DEV-ONLY in-cluster PostgreSQL 16. The base topology keeps the
+# database external/managed (test_deploy.py pins that for the base
+# manifests) — dev instead runs an isolated throwaway database so the
+# deployment can never touch a real one. Credentials come from the
+# same `fraud-platform-secrets` Secret the app consumes
+# (POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB keys — see
+# 02-secrets-dev.template.yaml), so nothing secret is committed here.
+#
+# Data survives pod restarts on the PVC below. Wiping dev = delete the
+# PVC + this Deployment; migrations re-run via 05-migrate-job.yaml.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-dev-data
+  namespace: fraud-platform-dev
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: postgres-dev
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-platform-postgres-dev
+  namespace: fraud-platform-dev
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: postgres-dev
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate  # single replica on a ReadWriteOnce volume
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: postgres-dev
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-platform
+        app.kubernetes.io/component: postgres-dev
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30  # let PostgreSQL shut down cleanly
+      containers:
+        - name: postgres
+          image: postgres:16  # matches the CI/local compose database
+          env:
+            - name: POSTGRES_USER
+              valueFrom: { secretKeyRef: { name: fraud-platform-secrets, key: POSTGRES_USER } }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: fraud-platform-secrets, key: POSTGRES_PASSWORD } }
+            - name: POSTGRES_DB
+              valueFrom: { secretKeyRef: { name: fraud-platform-secrets, key: POSTGRES_DB } }
+          ports:
+            - containerPort: 5432
+              name: postgres
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "$(POSTGRES_USER)", "-d", "$(POSTGRES_DB)"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "$(POSTGRES_USER)", "-d", "$(POSTGRES_DB)"]
+            initialDelaySeconds: 15
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999  # `postgres` user in the official image
+            allowPrivilegeEscalation: false
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-dev-data
+---
+# FRAUD_DATABASE_URL in the dev secret points at this Service name:
+#   postgresql+psycopg://<user>:<password>@postgres:5432/<db>
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: fraud-platform-dev
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: postgres-dev
+spec:
+  selector:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: postgres-dev
+  ports:
+    - port: 5432
+      targetPort: postgres
+      name: postgres
+---
+# Default-deny (base 07) blocks everything: allow only this namespace's
+# workloads to reach the dev database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres-dev-ingress
+  namespace: fraud-platform-dev
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: postgres-dev
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fraud-platform
+      ports:
+        - protocol: TCP
+          port: 5432

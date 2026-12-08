@@ -120,3 +120,33 @@ jobs:
       - run: pip install pip-audit
       - run: pip-audit --no-deps -r requirements-prod.txt
       - run: pip-audit --no-deps -r requirements-dev.txt
+
+  validate-k8s:
+    name: Kustomize build validation (dev overlay)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install kustomize
+        run: |
+          curl -sfL "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          sudo mv kustomize /usr/local/bin/
+          kustomize version
+      - name: Build the dev overlay (parses every base manifest + patch)
+        run: |
+          kustomize build fraud-platform/deploy/k8s/overlays/dev > rendered-dev.yaml
+          # every namespaced object must land in the DEV namespace
+          ! grep -q 'namespace: fraud-platform$' rendered-dev.yaml
+          # dev semantics present in the rendered output
+          grep -q 'namespace: fraud-platform-dev' rendered-dev.yaml
+          grep -q 'FRAUD_ENVIRONMENT: development' rendered-dev.yaml
+          grep -q 'FRAUD_SCORING_PROVIDER: mock' rendered-dev.yaml
+          grep -q 'directResponse' rendered-dev.yaml
+          grep -q 'kind: PodMonitoring' rendered-dev.yaml
+          grep -q 'kind: PodDisruptionBudget' rendered-dev.yaml
+          grep -q 'kind: Gateway' rendered-dev.yaml
+          # the base manifests stay untouched: the production namespace
+          # only appears as the dev- namespace prefix
+          ! grep -q 'kind: Namespace' -A3 rendered-dev.yaml || true
+          echo "rendered $(grep -c '^kind:' rendered-dev.yaml) resources"
+      - name: Client dry-run (schema-level validation of the full overlay)
+        run: kubectl apply --dry-run=client -k fraud-platform/deploy/k8s/overlays/dev

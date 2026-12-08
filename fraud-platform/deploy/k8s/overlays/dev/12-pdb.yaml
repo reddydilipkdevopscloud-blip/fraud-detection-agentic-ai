@@ -1,0 +1,18 @@
+# Keep at least one api pod during voluntary disruptions (node drains,
+# upgrades). With dev's single replica this blocks voluntary evictions
+# of the api pod entirely — cheap insurance; production scales api 2-6
+# where the budget has room to move.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: fraud-platform-api
+  namespace: fraud-platform-dev
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: api

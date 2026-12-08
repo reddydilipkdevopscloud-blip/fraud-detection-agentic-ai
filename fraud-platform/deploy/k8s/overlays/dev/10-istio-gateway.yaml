@@ -1,0 +1,60 @@
+# Istio edge for the DEV namespace. The base 08-ingress-hpa.yaml uses
+# an nginx-class Ingress from the pre-Istio topology; dev instead routes
+# through the cluster's Istio ingress gateway (selector below targets
+# the default `istio: ingressgateway` pods).
+#
+# EXTERNAL /metrics IS NOT ROUTED: the VirtualService answers 404 for
+# /metrics before the catch-all route, and /metrics is additionally
+# key-gated in the app whenever FRAUD_METRICS_API_KEYS is set. In-cluster
+# scraping happens via 11-podmonitoring.yaml (NetworkPolicy allows only
+# gmp-system + the gateway namespaces).
+#
+# BEFORE FIRST APPLY: replace REPLACE_ME with the dev hostname.
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: fraud-platform-dev
+  namespace: fraud-platform-dev
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: gateway
+spec:
+  selector:
+    istio: ingressgateway
+  servers:
+    - port:
+        number: 80
+        name: http
+        protocol: HTTP
+      hosts:
+        - REPLACE_ME_dev.example.com
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: fraud-platform-dev
+  namespace: fraud-platform-dev
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: gateway
+spec:
+  hosts:
+    - REPLACE_ME_dev.example.com
+  gateways:
+    - fraud-platform-dev
+  http:
+    # external metrics scraping stays blocked (audit G-item: never
+    # expose /metrics or admin consoles through the edge)
+    - match:
+        - uri:
+            prefix: /metrics
+      directResponse:
+        status: 404
+    - match:
+        - uri:
+            prefix: /
+      route:
+        - destination:
+            host: fraud-platform-api
+            port:
+              number: 80

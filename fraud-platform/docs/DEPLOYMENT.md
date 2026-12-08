@@ -60,3 +60,12 @@ Databricks host/token for live LLM + RAG).
 
 Without Databricks credentials the investigation workflow degrades
 fail-safe: reports are marked degraded and CLEAR is impossible.
+
+## GKE (development) — automated deployment
+
+The gated CD workflow `.github/workflows/fraud-platform-cd.yml` builds
+the image, pushes it to Artifact Registry, and (opt-in `apply=true`)
+rolls out the isolated dev overlay `deploy/k8s/overlays/dev` (namespace
+`fraud-platform-dev`: in-cluster dev PostgreSQL, mock scoring, Istio
+edge, GMP scraping). Prerequisites, one-time setup and the full runbook:
+`docs/GKE_DEPLOYMENT.md`.
