@@ -2020,3 +2020,96 @@ pre-existing `workspace.fraud_detection` untouched):
     (test_concurrent_execution_rejected originally locked a different
     file than the trigger — a TEST defect, module behavior was
     correct).
+
+---
+
+## U7 — HPA: High Availability & Persistence Architecture (2026-12-11)
+
+**Recovery verdict:** no original HA artifacts existed anywhere reachable
+(exhaustive search 2026-12-11: all branches + `git log --all` + fsck, transfer
+ZIP, backups, /Users, /Shared, conversations — see
+docs/infrastructure/infrastructure-audit.md). The work was implemented FRESH
+in the isolated development configuration; every constraint respected
+(application PG/Redis untouched; no GKE/EKS/MSK changes; SCP p-367dpt1b and
+EKS t3.small constraints preserved).
+
+**New files (19) — all UNCOMMITTED on `kafka/real-broker-path` @ a939169:**
+- `deploy/docker/docker-compose.ha.yml` — isolated project
+  `fraud-platform-ha`: PG primary (5433; wal_level=replica,
+  max_wal_senders=10, wal_keep_size=256MB, hot_standby=on, archive_mode=on
+  -> shared ha-wal-archive volume) + read-only streaming replica (5434,
+  pg_basebackup -R bootstrapped, never publishes 5432), Redis primary
+  (6380, AOF) + replica (6381, replicaof), 3 Sentinels (26380-26382,
+  quorum 2, fraudmaster), redis_exporter v1.66.0 on 9130/9131 (GKE parity).
+- `deploy/docker/docker-compose.kafka-ha.yml` — isolated project
+  `fraud-platform-kafka-ha`: 3 combined-mode KRaft brokers (voters 1/2/3 on
+  :29093), RF=3 offsets/txn/default, min.insync.replicas=2, auto-create OFF,
+  host ports 29094-29096 (no clash with 29092 single-broker compose).
+- `scripts/bootstrap-replica.sh` — guarded pg_basebackup -R -X stream -C -S
+  ha_replica_slot; REFUSES non-empty datadir without standby.signal;
+  injection-safe idempotent replicator role (\gexec %I/%L) + grep-guarded
+  pg_hba append.
+- `scripts/replication-status.sh` — asserts pg_stat_replication=streaming,
+  pg_is_in_recovery=t, transaction_read_only=on, replay lag; optional
+  --probe end-to-end data-replication check.
+- `scripts/redis-ha-drill.sh` — Phase A replication/sentinel checks; Phase
+  B --failover: stop primary, automatic Sentinel failover <= 60s, promoted
+  node writable, old primary rejoined via REPLICAOF (swap = documented end
+  state).
+- `scripts/kafka-topics.sh` — creates the platform catalogue (pinned to
+  src/fraud_platform/kafka/topics.py, unit-tested) with RF=3/minISR=2 and
+  ASSERTS per-partition leader + ISR>=2 + quorum >= 3 voters.
+- `scripts/backup/backup-all.sh` — pg_dump -Fc + WAL archive snapshot +
+  Redis BGSAVE, SHA256SUMS generated AND verified, non-empty checks,
+  manifest (UTC + sizes), retention keep-5.
+- `scripts/restore/validate-restore.sh` — checksum verify; restore into
+  uniquely named disposable DB fraud_ha_restore_check_<ts> ONLY (double
+  prefix guard + trap EXIT cleanup); per-table row-count reconciliation;
+  disposable --rm Redis RDB load.
+- `docs/infrastructure/` — 10 documents (audit, postgres-ha, redis-ha,
+  kafka-ha, backup-and-restore, disaster-recovery, monitoring-and-alerting,
+  kubernetes-storage, capacity-and-cost-analysis, infrastructure-readiness
+  evidence tracker).
+- `tests/unit/test_ha_infrastructure.py` — 36 tests: compose structure
+  (isolation/ports/WAL settings/quorum/RF-ISR), bash -n + strict-mode on
+  all 6 scripts, safety guards, docs presence, additive monitoring config
+  (pre-existing alert/job names pinned), topic-catalogue parity.
+
+**Additively EDITED (2, nothing removed/renamed):**
+- `deploy/prometheus/prometheus.yml`: + `ha-redis-exporters` job
+  (host.docker.internal:9130/9131, honest-DOWN convention).
+- `deploy/prometheus/alerts.yml`: + group `ha-infrastructure` with
+  PgHaReplicationDown / PgHaReplicationLagHigh / RedisHaExporterDown /
+  RedisHaReplicaLinkDown (expected-but-absent PG series documented as
+  inactive-until-exporter; existing honest-telemetry header preserved).
+- `docs/REDIS_EXPORTER_AND_READ_SCALING_STATUS.md`: corrected "38 passed"
+  -> "9 passed" (the file has 9 tests; re-verified 2026-12-10 19:40Z run).
+
+**Validation (executed 2026-12-11, serverless compute 1210-200704):
+- Focused: tests/unit/test_ha_infrastructure.py — **36 passed in 1.37s**
+  (PYTHONDONTWRITEBYTECODE=1, -p no:cacheprovider).
+- Unit suite: `pytest tests/unit` — **315 passed in 6.17s** (279 pre-HPA
+  + 36 new, zero regressions).
+- FULL suite (isolated embedded PostgreSQL 18.6.3, /tmp, migrations to
+  head via conftest, FRAUD_DATABASE_URL socket URI): **424 passed /
+  5 skipped in 14.4s**. The 5 skips are all kafka-live broker-gated
+  (honest self-skip, unchanged). vs the U6 baseline 387/6: +36 new HPA
+  tests and +1 pass because the repo-scope secret/doc scan
+  (test_repo_integration.py) now RUNS in the real Git checkout and passes
+  (it also scans the new docs/infrastructure/*.md — clean).
+- `ruff check .`: **All checks passed**; `ruff format --check` on the new
+  test file: already formatted.
+- bash -n on all 6 scripts: 0 syntax errors (inside the test suite).
+
+**Runtime status (honest):** every Docker/kubectl drill is WAITING FOR
+RUNTIME — this workspace's serverless compute has no Docker daemon, no
+kubectl/gcloud/aws CLI (probed 2026-12-10; re-confirmed: pip reinstall was
+needed after a compute restart, no container runtime appeared). Exact
+operator runbooks are in docs/infrastructure/*.md and consolidated in
+infrastructure-readiness.md. Production Kafka remains BLOCKED BY EXTERNAL
+DEPENDENCY (SCP p-367dpt1b + single t3.small EKS worker). Nothing here
+claims runtime success that was not demonstrated.
+
+**Not committed/pushed** — commit + push of the 19 new + 2 edited files is
+pending explicit user authorization (this entry records the state at
+working tree; U6-RECOVERY-INVENTORY.md remains deliberately untracked).

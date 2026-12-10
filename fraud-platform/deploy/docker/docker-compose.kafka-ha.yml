@@ -1,0 +1,89 @@
+# Fraud platform — ISOLATED three-broker Kafka KRaft cluster (dev HA).
+#
+# Separate Compose project `fraud-platform-kafka-ha` with its own network.
+# It is a DISPOSABLE development cluster: no persistent volumes, no
+# production claim. It complements (never replaces) the single-broker
+# `deploy/docker-compose.kafka.yml`, which stays untouched.
+#
+# HA contract implemented here:
+#   * 3 brokers, combined KRaft (broker,controller) — quorum of 3 voters
+#   * offsets / transaction / default replication factor = 3
+#   * min.insync.replicas = 2 (writes acks=all survive ONE broker loss)
+#   * auto-create topics DISABLED — topics come from scripts/kafka-topics.sh
+#     (RF=3, min.insync.replicas=2, partitions from the platform catalogue)
+#
+# Runbook:
+#   docker compose -f deploy/docker/docker-compose.kafka-ha.yml up -d
+#   # wait for 3 healthy brokers, then:
+#   scripts/kafka-topics.sh                     # create + validate topics/ISR
+#   # optional app-level live tests against the HA cluster:
+#   FRAUD_KAFKA_TEST_BOOTSTRAP=localhost:29094 \
+#     python -m pytest tests/integration/test_kafka_live.py -v
+#
+# Host ports 29094-29096 (deliberately NOT 29092 — that belongs to the
+# existing single-broker dev compose). Inter-broker traffic: PLAINTEXT
+# kafka-ha-broker-N:9092 inside the compose network.
+
+name: fraud-platform-kafka-ha
+
+x-kafka-ha-common: &kafka-ha-common
+  image: apache/kafka:3.9.0
+  restart: unless-stopped
+  environment: &kafka-ha-env
+    KAFKA_PROCESS_ROLES: broker,controller
+    KAFKA_CONTROLLER_QUORUM_VOTERS: >-
+      1@kafka-ha-broker-1:29093,2@kafka-ha-broker-2:29093,3@kafka-ha-broker-3:29093
+    KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+    KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+    KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: >-
+      PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+    KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    # --- HA settings (the point of this file) --------------------------
+    KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "3"
+    KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "3"
+    KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "2"
+    KAFKA_DEFAULT_REPLICATION_FACTOR: "3"
+    KAFKA_MIN_INSYNC_REPLICAS: "2"
+    KAFKA_NUM_PARTITIONS: "6"
+    KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  healthcheck:
+    test:
+      [
+        "CMD-SHELL",
+        "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1",
+      ]
+    interval: 10s
+    timeout: 10s
+    retries: 12
+    start_period: 20s
+
+services:
+  kafka-ha-broker-1:
+    <<: *kafka-ha-common
+    environment:
+      <<: *kafka-ha-env
+      KAFKA_NODE_ID: "1"
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:29093,EXTERNAL://:29094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-ha-broker-1:9092,EXTERNAL://localhost:29094
+    ports:
+      - "29094:29094"
+
+  kafka-ha-broker-2:
+    <<: *kafka-ha-common
+    environment:
+      <<: *kafka-ha-env
+      KAFKA_NODE_ID: "2"
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:29093,EXTERNAL://:29095
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-ha-broker-2:9092,EXTERNAL://localhost:29095
+    ports:
+      - "29095:29095"
+
+  kafka-ha-broker-3:
+    <<: *kafka-ha-common
+    environment:
+      <<: *kafka-ha-env
+      KAFKA_NODE_ID: "3"
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:29093,EXTERNAL://:29096
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-ha-broker-3:9092,EXTERNAL://localhost:29096
+    ports:
+      - "29096:29096"

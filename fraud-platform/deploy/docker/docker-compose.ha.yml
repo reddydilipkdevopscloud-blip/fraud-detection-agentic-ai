@@ -1,0 +1,208 @@
+# Fraud platform — ISOLATED High Availability (HPA) drill environment.
+#
+# Compose project `fraud-platform-ha`: a SEPARATE project with its own
+# network, volumes and containers. It NEVER references the application
+# stack (project `fraud-platform`) — the application PostgreSQL service,
+# Redis broker, volumes and databases are untouched by this file.
+#
+# Host ports deliberately AVOID 5432 (reserved for any real/application
+# PostgreSQL):  primary 5433, replica 5434, redis primary 6380, replica
+# 6381, sentinels 26380-26382, redis exporters 9130/9131.
+#
+# Runbook (see docs/infrastructure/*.md for full detail):
+#   cd <repo>/fraud-platform
+#   docker compose -f deploy/docker/docker-compose.ha.yml up -d \
+#     pg-ha-primary redis-ha-primary redis-ha-replica \
+#     redis-ha-sentinel-1 redis-ha-sentinel-2 redis-ha-sentinel-3 \
+#     ha-redis-primary-exporter ha-redis-replica-exporter
+#   scripts/bootstrap-replica.sh      # pg_basebackup -R (safe, guarded)
+#   scripts/replication-status.sh     # streaming + lag + read-only checks
+#   scripts/redis-ha-drill.sh         # sentinel failover drill
+#
+# Credentials: development drill defaults only. Override via env
+# (HA_PG_PASSWORD, HA_PG_REPL_PASSWORD) — never real production secrets.
+
+name: fraud-platform-ha
+
+services:
+  # --- PostgreSQL primary (WAL sender + WAL archiving) -----------------
+  pg-ha-primary:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${HA_PG_USER:-ha_admin}
+      POSTGRES_PASSWORD: ${HA_PG_PASSWORD:-ha-drill-only}
+      POSTGRES_DB: ${HA_PG_DB:-fraud_ha}
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - max_wal_senders=10
+      - -c
+      - max_replication_slots=10
+      - -c
+      - wal_keep_size=256MB
+      - -c
+      - hot_standby=on
+      - -c
+      - archive_mode=on
+      - -c
+      - "archive_command=test ! -f /wal_archive/%f && cp %p /wal_archive/%f"
+    volumes:
+      - ha-pg-primary-data:/var/lib/postgresql/data
+      - ha-wal-archive:/wal_archive
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${HA_PG_USER:-ha_admin} -d ${HA_PG_DB:-fraud_ha}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  # --- PostgreSQL streaming replica -------------------------------------
+  # Deliberately NOT initialized by the image: scripts/bootstrap-replica.sh
+  # fills the (initially empty) datadir with pg_basebackup -R, which writes
+  # standby.signal + primary_conninfo. The wait-loop below keeps the
+  # container idle (no init, no data written) until that happens.
+  pg-ha-replica:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${HA_PG_USER:-ha_admin}
+      POSTGRES_PASSWORD: ${HA_PG_PASSWORD:-ha-drill-only}
+      POSTGRES_DB: ${HA_PG_DB:-fraud_ha}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        while [ ! -f "$$PGDATA/standby.signal" ]; do
+          echo "[pg-ha-replica] waiting for bootstrap: scripts/bootstrap-replica.sh"
+          sleep 5
+        done
+        exec docker-entrypoint.sh postgres
+    volumes:
+      - ha-pg-replica-data:/var/lib/postgresql/data
+      - ha-wal-archive:/wal_archive
+    ports:
+      - "5434:5432"
+    depends_on:
+      pg-ha-primary:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # --- Redis HA primary (authoritative AOF store) ------------------------
+  redis-ha-primary:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - ha-redis-primary-data:/data
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  # --- Redis read replica (ephemeral by design: resync on restart) ------
+  redis-ha-replica:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --replicaof
+      - redis-ha-primary
+      - "6379"
+      - --replica-read-only
+      - "yes"
+    ports:
+      - "6381:6379"
+    depends_on:
+      redis-ha-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli info replication | grep -q 'master_link_status:up'"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  # --- Sentinel x3 (quorum 2 of 3, master name `fraudmaster`) ----------
+  # Generated config is disposable (/tmp); sentinel persists runtime state
+  # to it. down-after 5s + failover-timeout 30s keep the drill fast.
+  redis-ha-sentinel-1:
+    image: redis:7-alpine
+    command:
+      - /bin/sh
+      - -c
+      - |
+        printf 'sentinel monitor fraudmaster redis-ha-primary 6379 2\nsentinel down-after-milliseconds fraudmaster 5000\nsentinel failover-timeout fraudmaster 30000\nsentinel parallel-syncs fraudmaster 1\n' > /tmp/sentinel.conf
+        exec redis-sentinel /tmp/sentinel.conf
+    ports:
+      - "26380:26379"
+    depends_on:
+      redis-ha-primary:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redis-ha-sentinel-2:
+    image: redis:7-alpine
+    command:
+      - /bin/sh
+      - -c
+      - |
+        printf 'sentinel monitor fraudmaster redis-ha-primary 6379 2\nsentinel down-after-milliseconds fraudmaster 5000\nsentinel failover-timeout fraudmaster 30000\nsentinel parallel-syncs fraudmaster 1\n' > /tmp/sentinel.conf
+        exec redis-sentinel /tmp/sentinel.conf
+    ports:
+      - "26381:26379"
+    depends_on:
+      redis-ha-primary:
+        condition: service_healthy
+    restart: unless-stopped
+
+  redis-ha-sentinel-3:
+    image: redis:7-alpine
+    command:
+      - /bin/sh
+      - -c
+      - |
+        printf 'sentinel monitor fraudmaster redis-ha-primary 6379 2\nsentinel down-after-milliseconds fraudmaster 5000\nsentinel failover-timeout fraudmaster 30000\nsentinel parallel-syncs fraudmaster 1\n' > /tmp/sentinel.conf
+        exec redis-sentinel /tmp/sentinel.conf
+    ports:
+      - "26382:26379"
+    depends_on:
+      redis-ha-primary:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # --- Redis exporters (same image as the GKE overlay, v1.66.0) ---------
+  # Scraped by the `ha-redis-exporters` job in deploy/prometheus/prometheus
+  # .yml (via host.docker.internal — stays DOWN, honestly, unless both the
+  # HA environment AND the platform stack run on the same host).
+  ha-redis-primary-exporter:
+    image: oliver006/redis_exporter:v1.66.0
+    environment:
+      REDIS_ADDR: redis://redis-ha-primary:6379
+    ports:
+      - "9130:9121"
+    depends_on:
+      redis-ha-primary:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ha-redis-replica-exporter:
+    image: oliver006/redis_exporter:v1.66.0
+    environment:
+      REDIS_ADDR: redis://redis-ha-replica:6379
+    ports:
+      - "9131:9121"
+    depends_on:
+      redis-ha-replica:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  ha-pg-primary-data: {}
+  ha-pg-replica-data: {}
+  ha-wal-archive: {}
+  ha-redis-primary-data: {}

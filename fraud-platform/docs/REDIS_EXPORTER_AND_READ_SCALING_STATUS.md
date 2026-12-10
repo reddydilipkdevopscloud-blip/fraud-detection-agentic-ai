@@ -26,9 +26,10 @@
   primary + per-replica exporters, `34-podmonitoring-redis-exporters.yaml`,
   `35-networkpolicy-redis-exporter.yaml` — selector isolation structurally
   proven (§3.2 of REDIS-SCALING.md).
-* Unit tests: `tests/unit/test_redis_read_scaling.py` (38 passed in the
-  2026-12-08 regression) proves the default-inert env var and untouched
-  broker URLs.
+* Unit tests: `tests/unit/test_redis_read_scaling.py` (9 passed in the
+  2026-12-10 19:40Z regression; the file contains 9 tests — an earlier
+  revision of this doc overstated "38", corrected 2026-12-11) proves the
+  default-inert env var and untouched broker URLs.
 
 ## Operator acceptance (prod/GKE cluster — handover)
 
