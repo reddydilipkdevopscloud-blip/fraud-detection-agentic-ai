@@ -31,7 +31,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.3", "ruff>=0.8", "mypy>=1.14", "PyYAML>=6.0"]
+dev = ["pytest>=8.3", "ruff>=0.8", "mypy>=1.14", "PyYAML>=6.0", "confluent-kafka>=2.16"]  # client for real-broker unit + live tests
+kafka = ["confluent-kafka>=2.16"]  # optional production extra: real broker transport (src/fraud_platform/kafka/transport.py)
 
 [tool.ruff]
 line-length = 100

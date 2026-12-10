@@ -1876,3 +1876,61 @@ pre-existing `workspace.fraud_detection` untouched):
 - **Untouched**: production databases (no migration executed), deploy/k8s
   protected manifests, .github workflows, fraud_agent app, DAB fragments,
   lockfiles; main not modified; PR #1 not merged.
+
+
+---
+
+## 2026-12-10 — Kafka real-broker path, alembic logging fix, consumer verification
+
+- **Verified (not redone)**: the consumer test state "4 passed / 10 failed,
+  httpx AssertionError" from the operator brief was already fixed by cb339fa
+  (TestClient/httpx2 bridge, merged via PR #1). Consumer + bridge + unit
+  suites re-run green on main b8505ef against an isolated embedded
+  PostgreSQL test database (`fraud_platform_kafka_test`).
+- **Fixed real defect — alembic silenced the app logger**
+  (`migrations/env.py`): `fileConfig()` defaulted to
+  `disable_existing_loggers=True`, permanently disabling the
+  `fraud_platform` logger in any process that ran migrations (reproduced:
+  bridge-test-then-runtime-test ordering failed `test_disabled_log_is_clean`
+  with empty capture; also latent in migrate Jobs). One-line fix +
+  comment; suite went 338→338 green on the ordering case that previously
+  failed.
+- **Phase 4 real-broker path completed (prepared, honestly not executed
+  against a broker here)**:
+  - pyproject: new optional `kafka` extra (`confluent-kafka>=2.16`) — the
+    transport error message referenced `'.[kafka]'` but the extra never
+    existed; dev extra gains the client so CI runs the new tests.
+  - `requirements-dev.txt` regenerated per the documented dry-run delta
+    process: previous 10 pins + `confluent-kafka==2.16.2` (no other
+    changes; prod lock untouched — see DEPENDENCY_AUDIT.md note 5 for
+    documented 22-package upstream drift, deliberately not relocked).
+  - `transport.py`: `flush(timeout_seconds=None)` optional override
+    (fixes latent TypeError in the live roundtrip test, which called
+    `flush(timeout=10)`; backwards compatible).
+  - NEW unit tests `TestConfluentClientConstruction` (6): config merge,
+    eager librdkafka SASL/SSL validation, manual-commit contract
+    (`enable.auto.commit=False`), publish-buffers + flush-times-out-loudly
+    (never silently drop, against the real client), idempotent close.
+  - `test_publish_without_client_raises_transport_error` made
+    environment-independent (monkeypatched sys.modules) — it previously
+    assumed confluent-kafka was absent and would fail in CI once added.
+  - `tests/integration/test_kafka_live.py` rewritten: 5 broker-gated
+    tests (roundtrip with unique groups; same-key→same-partition;
+    uncommitted-redelivered/committed-not; consumer ingest+retry+DLQ
+    with exact counters — DLQ path commits after audit per consumer.py;
+    replay fresh-identity). Self-skip without
+    `FRAUD_KAFKA_TEST_BOOTSTRAP` + client.
+  - NEW `deploy/docker-compose.kafka.yml`: apache/kafka 3.9.0 KRaft
+    single-node (localhost:29092 host / kafka:9092 compose), healthcheck,
+    dev-only override; NO cloud broker deployed (EKS t3.small
+    insufficient; MSK blocked by SCP p-367dpt1b).
+  - NEW `docs/KAFKA-LIVE-VALIDATION.md` (status matrix + runbook +
+    approval-gated deployment options) and `docs/DEPENDENCY_AUDIT.md`
+    (full declared/installed matrix + findings).
+- **Validation (main b8505ef + this change-set)**: `pytest tests -q`
+  against isolated embedded PostgreSQL: **344 passed, 6 skipped**
+  (5 kafka-live broker skips + 1 repo-root-walk skip) in 13.1s;
+  `ruff check src tests`: clean (1 B007 found and fixed).
+- **Untouched**: consumer/producer/audit/replay runtime logic, fraud API,
+  migrations 0001-0005 chain, prod lockfile, k8s manifests, CI
+  workflows, agent app, production databases.

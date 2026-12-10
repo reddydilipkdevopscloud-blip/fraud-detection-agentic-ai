@@ -20,7 +20,11 @@ from sqlalchemy import create_engine, engine_from_config, pool
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # disable_existing_loggers=False: the stdlib default (True) would
+    # permanently disable the application's 'fraud_platform' logger in any
+    # process that runs migrations (pytest session, migrate Job) — verified
+    # root cause of silent log loss; alembic.ini only declares its own loggers.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Make fraud_platform importable when alembic runs from the repo root.
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
