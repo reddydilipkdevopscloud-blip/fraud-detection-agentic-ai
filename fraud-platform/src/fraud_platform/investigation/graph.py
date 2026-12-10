@@ -33,6 +33,7 @@ from typing import Any, Callable, Optional
 from langgraph.graph import END, START, StateGraph
 
 from ..common.config import Settings, get_settings
+from ..observability.agent_metrics import observe_node
 from .nodes import (
     evidence_correlation,
     human_approval,
@@ -46,7 +47,7 @@ from .state import WorkflowState
 
 def _default_llm_factory() -> Any:
     """Llama 3.3 70B via ChatDatabricks (lazy import; live calls cost
-tokens — unit tests inject a fake and never touch this path)."""
+    tokens — unit tests inject a fake and never touch this path)."""
     from databricks_langchain import ChatDatabricks  # validated integration;
     # do NOT use langchain_databricks — frozen at langchain-core<0.4, conflicts
     # with langgraph>=1.1 (and drags mlflow→matplotlib into resolution)
@@ -93,20 +94,43 @@ def build_workflow(
 
     builder = StateGraph(WorkflowState)
 
-    builder.add_node("transaction_context_analysis", transaction_context_analysis)
+    # U7.2 observability: every node is wrapped with observe_node (node
+    # execution/duration metrics on AGENT_REGISTRY). human_approval uses
+    # timed=False — it blocks inside interrupt() until a human resumes,
+    # so its elapsed time would be human wait latency, not node latency.
     builder.add_node(
-        "suspicious_pattern_identification", suspicious_pattern_identification
+        "transaction_context_analysis",
+        observe_node("transaction_context_analysis", transaction_context_analysis),
+    )
+    builder.add_node(
+        "suspicious_pattern_identification",
+        observe_node(
+            "suspicious_pattern_identification",
+            suspicious_pattern_identification,
+        ),
     )
     builder.add_node(
         "rag_evidence_retrieval",
-        lambda state, _r=retriever: rag_evidence_retrieval(state, _r),
+        observe_node(
+            "rag_evidence_retrieval",
+            lambda state, _r=retriever: rag_evidence_retrieval(state, _r),
+        ),
     )
     builder.add_node(
         "evidence_correlation",
-        lambda state, _f=llm_factory: evidence_correlation(state, _f),
+        observe_node(
+            "evidence_correlation",
+            lambda state, _f=llm_factory: evidence_correlation(state, _f),
+        ),
     )
-    builder.add_node("investigation_report", investigation_report)
-    builder.add_node("human_approval", human_approval)
+    builder.add_node(
+        "investigation_report",
+        observe_node("investigation_report", investigation_report),
+    )
+    builder.add_node(
+        "human_approval",
+        observe_node("human_approval", human_approval, timed=False),
+    )
 
     builder.add_edge(START, "transaction_context_analysis")
     builder.add_conditional_edges(
@@ -114,14 +138,10 @@ def build_workflow(
         _route_after_validation,
         {
             "investigation_report": "investigation_report",
-            "suspicious_pattern_identification": (
-                "suspicious_pattern_identification"
-            ),
+            "suspicious_pattern_identification": ("suspicious_pattern_identification"),
         },
     )
-    builder.add_edge(
-        "suspicious_pattern_identification", "rag_evidence_retrieval"
-    )
+    builder.add_edge("suspicious_pattern_identification", "rag_evidence_retrieval")
     builder.add_edge("rag_evidence_retrieval", "evidence_correlation")
     builder.add_edge("evidence_correlation", "investigation_report")
     builder.add_edge("investigation_report", "human_approval")
@@ -153,9 +173,7 @@ def build_checkpointer(settings: Optional[Settings] = None):
         from psycopg.rows import dict_row
         from langgraph.checkpoint.postgres import PostgresSaver
 
-        conn_string = settings.database_url.replace(
-            "postgresql+psycopg://", "postgresql://"
-        )
+        conn_string = settings.database_url.replace("postgresql+psycopg://", "postgresql://")
         conn = psycopg.connect(
             conn_string,
             autocommit=True,

@@ -21,10 +21,12 @@ SAFETY MODEL:
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, List, Optional, Tuple, Type, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from ..observability import agent_metrics
 from .schemas import (
     EvidenceReference,
     InvestigationReport,
@@ -92,11 +94,18 @@ def invoke_structured(
     (None, reason) so the graph continues on the fallback path."""
     message = prompt
     last_error = "unknown"
+    # U7.2: LLM/tool observability (AGENT_REGISTRY) — never changes the
+    # return contract; metrics failures cannot affect the fallback path.
+    tool_started = time.perf_counter()
+    invoke_failed = False
     for _attempt in range(max_retries + 1):
         try:
+            started = time.perf_counter()
             response = llm.invoke(message)
+            agent_metrics.observe_llm_response(started, response)
         except Exception:
             last_error = "llm_invoke_failed"
+            invoke_failed = True
             break
         content = getattr(response, "content", response)
         if not isinstance(content, str):
@@ -104,21 +113,38 @@ def invoke_structured(
         data = extract_json_object(content)
         if data is None:
             last_error = "no_json_object_in_response"
+            agent_metrics.RETRIES.inc()
             message = (
-                prompt
-                + "\n\nYour previous reply was not a valid JSON object. "
+                prompt + "\n\nYour previous reply was not a valid JSON object. "
                 "Reply again with ONLY the JSON object, no other text."
             )
             continue
         try:
-            return schema.model_validate(data), None
+            result = schema.model_validate(data)
         except ValidationError as exc:
             last_error = f"schema_validation_failed: {exc.error_count()} field error(s)"
+            agent_metrics.RETRIES.inc()
             message = (
-                prompt
-                + f"\n\nYour previous JSON failed validation ({last_error}). "
+                prompt + f"\n\nYour previous JSON failed validation ({last_error}). "
                 "Reply again with ONLY the corrected JSON object."
             )
+            continue
+        agent_metrics.LLM_REQUESTS.labels(status="ok").inc()
+        agent_metrics.TOOL_INVOCATIONS.labels(tool="llm_correlation", status="ok").inc()
+        agent_metrics.TOOL_DURATION.labels(tool="llm_correlation").observe(
+            time.perf_counter() - tool_started
+        )
+        return result, None
+    if invoke_failed:
+        agent_metrics.LLM_REQUESTS.labels(status="invoke_failed").inc()
+        agent_metrics.TOOL_INVOCATIONS.labels(tool="llm_correlation", status="invoke_failed").inc()
+        agent_metrics.ERRORS.labels(kind="llm").inc()
+    else:
+        agent_metrics.LLM_REQUESTS.labels(status="degraded").inc()
+        agent_metrics.TOOL_INVOCATIONS.labels(tool="llm_correlation", status="degraded").inc()
+        agent_metrics.TOOL_DURATION.labels(tool="llm_correlation").observe(
+            time.perf_counter() - tool_started
+        )
     return None, last_error
 
 
@@ -140,8 +166,7 @@ def build_correlation_prompt(
             f"{(doc.get('chunk_text') or '')[:1000]}"
         )
     evidence_text = (
-        "\n\n".join(evidence_blocks) if evidence_blocks
-        else "(NO EVIDENCE WAS RETRIEVED)"
+        "\n\n".join(evidence_blocks) if evidence_blocks else "(NO EVIDENCE WAS RETRIEVED)"
     )
 
     indicator_lines = [
@@ -198,9 +223,7 @@ def filter_supported_evidence(
 ) -> Tuple[List[dict], int]:
     """Keep only LLM-cited evidence whose chunk_id was actually
     retrieved. Returns (kept_references, dropped_count)."""
-    valid_ids = {
-        d.get("chunk_id") for d in documents if isinstance(d, dict)
-    }
+    valid_ids = {d.get("chunk_id") for d in documents if isinstance(d, dict)}
     kept: List[dict] = []
     dropped = 0
     for ref in (correlation or {}).get("supporting_evidence") or []:
@@ -256,20 +279,13 @@ def derive_recommendation(
         action = "ESCALATE" if highs else "INVESTIGATE"
     elif highs or mediums:
         action = "ESCALATE" if highs else "INVESTIGATE"
-    elif (
-        retrieval_status != "success"
-        or not has_support
-        or alignment != "consistent"
-    ):
+    elif retrieval_status != "success" or not has_support or alignment != "consistent":
         action = "INVESTIGATE"
     else:
         action = "CLEAR"
 
     requires_human_review = (
-        action != "CLEAR"
-        or degraded
-        or bool(validation_error)
-        or retrieval_status != "success"
+        action != "CLEAR" or degraded or bool(validation_error) or retrieval_status != "success"
     )
 
     if degraded or validation_error:
@@ -282,10 +298,7 @@ def derive_recommendation(
         cap = 1.0
 
     raw_confidence = correlation.get("confidence")
-    if (
-        isinstance(raw_confidence, (int, float))
-        and not isinstance(raw_confidence, bool)
-    ):
+    if isinstance(raw_confidence, (int, float)) and not isinstance(raw_confidence, bool):
         confidence = min(float(raw_confidence), cap)
     else:
         confidence = min(CONFIDENCE_DEFAULT, cap)
@@ -321,9 +334,7 @@ def build_investigation_report(
         label = pred_model.label
 
         try:
-            indicator_models = [
-                RiskIndicator.model_validate(i) for i in indicators
-            ]
+            indicator_models = [RiskIndicator.model_validate(i) for i in indicators]
         except ValidationError:
             indicator_models = []
             degraded = True
@@ -337,43 +348,26 @@ def build_investigation_report(
             validation_error=validation_error,
         )
 
-        kept_refs, dropped = filter_supported_evidence(
-            correlation or {}, documents
-        )
+        kept_refs, dropped = filter_supported_evidence(correlation or {}, documents)
         doc_sources = {
-            d.get("chunk_id"): d.get("source", "")
-            for d in documents
-            if isinstance(d, dict)
+            d.get("chunk_id"): d.get("source", "") for d in documents if isinstance(d, dict)
         }
         kept_models = [EvidenceReference.model_validate(r) for r in kept_refs]
-        evidence_sources = sorted(
-            {doc_sources.get(r.chunk_id, r.source) for r in kept_models}
-        )
+        evidence_sources = sorted({doc_sources.get(r.chunk_id, r.source) for r in kept_models})
 
         missing = list((correlation or {}).get("missing_information") or [])
         alignment = (correlation or {}).get("evidence_alignment")
-        if alignment != "consistent" and not any(
-            "corroborating" in m.lower() for m in missing
-        ):
+        if alignment != "consistent" and not any("corroborating" in m.lower() for m in missing):
             missing.append(_NO_EVIDENCE_NOTE)
 
         tx_type = (
-            (context or {}).get("transaction_type")
-            or (transaction or {}).get("type")
-            or "unknown"
+            (context or {}).get("transaction_type") or (transaction or {}).get("type") or "unknown"
         )
         amount = (transaction or {}).get("amount")
-        amount_txt = (
-            f"{amount:,.2f}" if isinstance(amount, (int, float)) else "unknown"
-        )
-        pred_txt = (
-            "FRAUD" if label == 1
-            else ("LEGITIMATE" if label == 0 else "UNAVAILABLE")
-        )
+        amount_txt = f"{amount:,.2f}" if isinstance(amount, (int, float)) else "unknown"
+        pred_txt = "FRAUD" if label == 1 else ("LEGITIMATE" if label == 0 else "UNAVAILABLE")
         indicator_names = (
-            f" ({', '.join(i.indicator for i in indicator_models)})"
-            if indicator_models
-            else ""
+            f" ({', '.join(i.indicator for i in indicator_models)})" if indicator_models else ""
         )
         summary = (
             f"Investigation {investigation_id} for transaction {transaction_reference}: "
@@ -427,18 +421,14 @@ def build_investigation_report(
             degraded=degraded or bool(validation_error),
             retrieval_status=retrieval_status,
             prediction_status=prediction_status,
-            degradation_reason=(
-                degradation_reason or validation_error or None
-            ),
+            degradation_reason=(degradation_reason or validation_error or None),
         )
     except Exception as exc:  # defensive — never crash at reporting time
         return InvestigationReport(
             investigation_id=investigation_id,
             transaction_reference=transaction_reference,
             model_prediction=ModelPrediction(label=None),
-            investigation_summary=(
-                "Investigation could not be completed: report assembly error."
-            ),
+            investigation_summary=("Investigation could not be completed: report assembly error."),
             reasoning=f"report_assembly_error: {type(exc).__name__}",
             confidence=0.0,
             recommended_action="ESCALATE",

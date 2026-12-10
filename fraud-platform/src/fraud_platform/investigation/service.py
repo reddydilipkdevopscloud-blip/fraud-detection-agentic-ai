@@ -17,6 +17,7 @@ authoritative and final.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -32,6 +33,7 @@ from ..models.entities import (
     ModelPrediction,
     TransactionRecord,
 )
+from ..observability import agent_metrics
 from .graph import build_checkpointer, build_workflow, close_checkpointer, invoke_config
 from .nodes import VALID_DECISIONS
 
@@ -160,6 +162,7 @@ def process_pending_investigations(
             if record is None:
                 row.status = "FAILED"
                 stats.failed += 1
+                agent_metrics.EXECUTIONS.labels(status="failed").inc()
                 log_event(
                     "investigation_missing_transaction",
                     status="error",
@@ -181,19 +184,18 @@ def process_pending_investigations(
                     "prediction_status": prediction_status,
                 }
                 # Runs to the human_approval interrupt and returns there.
-                state = workflow.invoke(
-                    initial, config=invoke_config(row.thread_id, settings)
-                )
+                agent_metrics.EXECUTIONS.labels(status="started").inc()
+                started = time.perf_counter()
+                state = workflow.invoke(initial, config=invoke_config(row.thread_id, settings))
                 report = state.get("investigation_report") or {}
                 if not report:
                     raise RuntimeError("workflow produced no report")
+                agent_metrics.WORKFLOW_DURATION.observe(time.perf_counter() - started)
 
                 row.status = "AWAITING_REVIEW"
                 row.report = report
                 row.recommended_action = report.get("recommended_action")
-                row.requires_human_review = bool(
-                    report.get("requires_human_review", True)
-                )
+                row.requires_human_review = bool(report.get("requires_human_review", True))
                 row.prediction_status = report.get("prediction_status", "ok")
                 session.add(
                     AuditEvent(
@@ -211,6 +213,7 @@ def process_pending_investigations(
                 )
                 session.commit()
                 stats.reported += 1
+                agent_metrics.EXECUTIONS.labels(status="reported").inc()
                 log_event(
                     "investigation_reported",
                     status="ok",
@@ -230,15 +233,14 @@ def process_pending_investigations(
                         action="investigation.failed",
                         actor="investigation-workflow",
                         details={
-                            "transaction_id": (
-                                record.transaction_id if record else None
-                            ),
+                            "transaction_id": (record.transaction_id if record else None),
                             "reason": type(exc).__name__,
                         },
                     )
                 )
                 session.commit()
                 stats.failed += 1
+                agent_metrics.EXECUTIONS.labels(status="failed").inc()
                 log_event(
                     "investigation_failed",
                     status="error",
@@ -282,8 +284,10 @@ def resume_investigation(
     The human decision is authoritative; the AI recommendation is
     advisory only and never auto-decides."""
     if decision not in VALID_DECISIONS:
+        agent_metrics.WORKFLOW_OUTCOMES.labels(outcome="invalid_decision").inc()
         return {"outcome": "invalid_decision", "decision": decision}
     if not reviewer or not reviewer.strip():
+        agent_metrics.WORKFLOW_OUTCOMES.labels(outcome="missing_reviewer").inc()
         return {"outcome": "missing_reviewer"}
 
     settings = settings or get_settings()
@@ -295,6 +299,7 @@ def resume_investigation(
             select(Investigation).where(Investigation.thread_id == thread_id)
         ).scalar_one_or_none()
         if row is None:
+            agent_metrics.WORKFLOW_OUTCOMES.labels(outcome="unknown_thread").inc()
             return {"outcome": "unknown_thread", "thread_id": thread_id}
 
         # Duplicate final-decision protection (UNIQUE constraint backs it).
@@ -302,11 +307,13 @@ def resume_investigation(
             select(Decision).where(Decision.investigation_id == row.id)
         ).scalar_one_or_none()
         if existing is not None or row.status == "COMPLETED":
+            agent_metrics.WORKFLOW_OUTCOMES.labels(outcome="duplicate").inc()
             return {
                 "outcome": "duplicate",
                 "decision": existing.decision if existing else None,
             }
         if row.status != "AWAITING_REVIEW":
+            agent_metrics.WORKFLOW_OUTCOMES.labels(outcome="not_awaiting_review").inc()
             return {"outcome": "not_awaiting_review", "status": row.status}
 
         record = session.get(TransactionRecord, row.transaction_id)
@@ -320,21 +327,21 @@ def resume_investigation(
         )
         from langgraph.types import Command
 
+        agent_metrics.REVIEW_RESUMES.labels(decision=decision).inc()
         state = workflow.invoke(
             Command(resume={"decision": decision, "comments": comments}),
             config=invoke_config(thread_id, settings),
         )
         if state.get("human_decision") != decision:
             # The interrupt re-prompted (should not happen after validation).
+            agent_metrics.WORKFLOW_OUTCOMES.labels(outcome="invalid_decision").inc()
             return {"outcome": "invalid_decision", "decision": decision}
 
         # Serving-audit lifecycle: capture the authoritative status
         # transition BEFORE mutating either row, so the Decision row
         # and its audit event record previous -> new on both entities.
         previous_investigation_status = row.status  # AWAITING_REVIEW
-        previous_transaction_status = (
-            record.status if record is not None else None
-        )
+        previous_transaction_status = record.status if record is not None else None
         new_transaction_status = _DECISION_STATUS[decision]
 
         session.add(
@@ -359,9 +366,7 @@ def resume_investigation(
                 action="investigation.decided",
                 actor=reviewer.strip(),
                 details={
-                    "transaction_id": (
-                        record.transaction_id if record is not None else None
-                    ),
+                    "transaction_id": (record.transaction_id if record is not None else None),
                     "investigation_id": str(row.id),
                     "decision": decision,
                     "recommended_action": row.recommended_action,
@@ -378,12 +383,11 @@ def resume_investigation(
         log_event(
             "investigation_decided",
             status="ok",
-            transaction_id=(
-                record.transaction_id if record is not None else None
-            ),
+            transaction_id=(record.transaction_id if record is not None else None),
             decision=decision,
             reviewer=reviewer.strip(),
         )
+        agent_metrics.WORKFLOW_OUTCOMES.labels(outcome="decided").inc()
         return {
             "outcome": "decided",
             "decision": decision,

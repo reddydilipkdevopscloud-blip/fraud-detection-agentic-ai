@@ -33,8 +33,15 @@ services:
       POSTGRES_USER: fraud
       POSTGRES_PASSWORD: fraud
       POSTGRES_DB: fraud-platform
+      # U7.2: least-privilege monitoring role for postgres_exporter
+      # (CREATE ROLE + GRANT pg_monitor only — no table reads/writes).
+      FRAUD_PG_MONITOR_USER: ${FRAUD_PG_MONITOR_USER:-fraud_monitor}
+      FRAUD_PG_MONITOR_PASSWORD: ${FRAUD_PG_MONITOR_PASSWORD:-fraud-drill-only}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # Runs ONLY on a fresh pgdata volume; the header of this script
+      # documents the one-time manual command for existing volumes.
+      - ./docker/postgres-monitor-init.sh:/docker-entrypoint-initdb.d/10-monitor-role.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U fraud -d fraud-platform"]
       interval: 5s
@@ -85,6 +92,13 @@ services:
   worker:
     <<: *app
     command: ["celery", "-A", "fraud_platform.worker.celery_entry", "worker", "--concurrency=2", "--loglevel=INFO"]
+    # U7.2: multiprocess Prometheus metrics for the prefork pool — child
+    # processes write mmap files here; the worker metrics server (:9808,
+    # started by the worker_init signal) aggregates them for the
+    # fraud-workers Prometheus job. x-app has no environment key, so this
+    # local key shadows nothing.
+    environment:
+      PROMETHEUS_MULTIPROC_DIR: /tmp/prom-multiproc
     depends_on:
       postgres:
         condition: service_healthy
@@ -111,6 +125,40 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+
+  # ---- U7.2 exporters (service-internal ports only — no host ports, so
+  # nothing can clash with the isolated HA environment's 9130-9133) -------
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.66.0
+    environment:
+      REDIS_ADDR: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres-exporter:
+    image: prometheuscommunity/postgres_exporter:v0.15.0
+    environment:
+      DATA_SOURCE_URI: postgresql://postgres:5432/fraud-platform?sslmode=disable
+      DATA_SOURCE_USER: ${FRAUD_PG_MONITOR_USER:-fraud_monitor}
+      DATA_SOURCE_PASS: ${FRAUD_PG_MONITOR_PASSWORD:-fraud-drill-only}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/rootfs
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    restart: unless-stopped
 
   prometheus:
     image: prom/prometheus:v3.1.0

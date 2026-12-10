@@ -2172,3 +2172,60 @@ tests (5 new: exporter service pinning/least-privilege/env-interpolation,
 queries-file metric definitions, bootstrap monitor-role grant, PgHa expr
 reconciliation, dashboard JSON validity/separation/allowed-metrics) — 41
 passed. Ruff + full suite re-run after all edits (results in final report).
+
+### U7.2 (2026-12-11) — Grafana observability layer (four platform dashboards)
+
+**Scope (user brief):** complete all four Grafana dashboards + supporting
+instrumentation; preserve ops panels 1–14 and queries; fixed UIDs
+(fraud-platform-redis-celery / -kafka / -agent-observability); wire the
+kafka client metrics into a scrape endpoint; real Celery instrumentation
+(queue depth alone not sufficient); agent metrics; PG exporter with
+least-privilege credentials; node_exporter; never invent metrics; missing
+telemetry shown as unavailable, never healthy; app-level vs broker-level
+kept distinct; no commit without authorization.
+
+**New files (9):** src/fraud_platform/observability/{__init__,agent_metrics,
+celery_metrics,worker_metrics}.py; deploy/docker/postgres-monitor-init.sh
+(least-privilege fraud_monitor role, CREATE ROLE + GRANT pg_monitor only,
+idempotent, manual one-time command for existing volumes documented);
+three dashboards — redis-celery (21 panels), kafka-streaming (17),
+langgraph-agent (17); tests/unit/test_observability.py (25 tests).
+
+**Modified (11):** investigation/{graph,reasoning,nodes,service}.py
+(instrumentation only — return contracts unchanged),
+worker/celery_entry.py (setup_celery_metrics after app creation),
+api/metrics.py (AGENT_REGISTRY appended to /metrics),
+deploy/docker-compose.yml (3 exporter services, worker
+PROMETHEUS_MULTIPROC_DIR, postgres monitor env + initdb mount),
+deploy/docker/docker-compose.kafka-ha.yml (additive kafka-ha-exporter
+sidecar), deploy/prometheus/prometheus.yml (4 new jobs), ops dashboard
+(+9 panels: availability/exporter ups/firing alerts/host CPU+mem/p99/
+platform min(up); panel-12 stale N/A title corrected),
+tests/unit/test_deploy.py (service set += 3 exporters),
+monitoring-and-alerting.md + this tracker (U7.2 sections).
+HA dashboard ha-infrastructure-dashboard.json UNTOUCHED.
+
+**Instrumentation bugs caught by the new tests and fixed (this session,
+uncommitted):**
+1. postrun handler emitted raw lowercased celery states
+   (success/failure/retry) instead of the documented bounded enum →
+   mapped to started|succeeded|failed|retried.
+2. `signals.worker_heartbeat` does not exist in celery 5.x — the worker
+   heartbeat signal is `heartbeat_sent` (verified against celery 5.7.0
+   source: celery/signals.py:115, dispatched by celery/worker/heartbeat.py).
+3. `MultiprocessCollector` misspelled — prometheus_client >=0.21 exposes
+   `MultiProcessCollector` (capital P; verified on installed 0.21.1);
+   import made lazy so single-process mode and tests never touch it.
+
+**Validation:** test_observability.py 25/25 passed standalone; every fraud_*
+metric name referenced by the four dashboards is asserted to exist in src (no
+invented metrics). Final full-suite validation (embedded PostgreSQL 18.6.3,
+socket URI rewritten to postgresql+psycopg://…/fraud-platform): **450 passed,
+12 skipped, 0 failed/errors, exit 0** (self-gated live-infra tests skip);
+ruff check clean repo-wide at the pinned 0.17.6; changed infra files secret-
+scan clean (env-interpolated placeholders only). Full-suite run caught two more
+test-side issues, fixed: (a) RAG_DOCUMENTS assertion compared an absolute
+counter value instead of a before/after delta (passed standalone, failed under
+suite-ordering pollution); (b) the HA ports test's expected host-port set
+needed the additive exporter sidecar's 9308. **NOT COMMITTED** — pending
+explicit user authorization, same as the 7 HA audit-fix files.

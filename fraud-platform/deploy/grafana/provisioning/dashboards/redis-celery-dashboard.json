@@ -1,0 +1,219 @@
+{
+  "title": "Fraud Platform — Redis & Celery",
+  "uid": "fraud-platform-redis-celery",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": { "list": [] },
+  "description": "Redis + Celery observability (U7.2). Two telemetry planes, kept visibly separate. (1) The APPLICATION Redis instance (docker-compose redis:6379) scraped by the new redis-exporter service (job redis-exporters, service-internal :9121, no host port — cannot clash with the HA environment). (2) The ISOLATED HA Redis environment (host ports 9130/9131, job ha-redis-exporters): targets show 0 (DOWN) whenever the HA environment is not running — the default split topology — and panels show No data only if the platform Prometheus itself is down. (3) Celery worker telemetry served from the worker process (job fraud-workers, worker:9808): signal-based task counters/durations/active gauges + best-effort inspect gauges (fraud_celery_reserved_tasks shows NaN = unavailable, never a fake 0). Sentinel internal state (quorum votes, failover decisions) has NO exporter — oliver006/redis_exporter does not expose Sentinel metrics; Sentinel drills remain scripts/redis-ha-drill.sh, stated honestly rather than fabricated. Runtime rendering is UNVERIFIED from the authoring workspace (no Docker/Grafana).",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Redis exporter up (app instance)",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Scrape health of the app-stack redis-exporter (redis-exporter:9121, added U7.2). 1 = up; 0 = configured but unreachable (exporter container not running).",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "up{job=\"redis-exporters\"}", "legendFormat": "app exporter" } ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Redis server up (app instance)",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "redis_up from the exporter's own PING against the app Redis (redis:6379).",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "redis_up{job=\"redis-exporters\"}", "legendFormat": "redis" } ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Redis role (1 = master, app instance)",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "redis_instance_info carries the role label — current-primary identification. The app instance is a standalone master (no replica) by design; HA primary/replica identification is on the ha-redis-exporters panels below.",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "redis_instance_info{job=\"redis-exporters\", role=\"master\"}", "legendFormat": "role=master" } ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "HA primary exporter up (:9130)",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "HA environment (isolated compose project). 0 = configured but unreachable — expected whenever the HA environment is not running on this host (default split topology); No data only if the platform Prometheus itself is down.",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "up{job=\"ha-redis-exporters\", instance=~\".*:9130\"}", "legendFormat": "ha primary exporter" } ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "HA replica exporter up (:9131)",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "HA replica exporter scrape health. 0 = configured but unreachable (split topology); No data only if the platform Prometheus itself is down.",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "up{job=\"ha-redis-exporters\", instance=~\".*:9131\"}", "legendFormat": "ha replica exporter" } ]
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "HA replica master-link up",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": null }, "description": "redis_master_link_up from the replica exporter — replication link health (0 for 2m fires the critical RedisHaReplicaLinkDown alert). Series name per oliver006/redis_exporter convention — verify at first runtime.",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "redis_master_link_up{job=\"ha-redis-exporters\"}", "legendFormat": "master link" } ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "HA replication lag (bytes, master − replica offset)",
+      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "master offset minus slave offset, summed per side (each exporter exposes only its role's offset, so each sum is a single series). Non-zero and growing = replica falling behind; the sums swap sides after a failover, which makes failover/recovery events visible as a sudden rebalance.",
+      "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] },
+      "targets": [ { "expr": "sum(redis_master_repl_offset{job=\"ha-redis-exporters\"}) - sum(redis_slave_repl_offset{job=\"ha-redis-exporters\"})", "legendFormat": "repl byte lag" } ]
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "HA current primary (instance)",
+      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Which HA exporter instance currently reports role=master (redis_instance_info) — current-primary identification; changes exactly on failover. No data = HA environment not deployed (honest absence, see dashboard description).",
+      "targets": [ { "expr": "redis_instance_info{job=\"ha-redis-exporters\", role=\"master\"}", "legendFormat": "{{instance}}" } ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Redis memory used (app instance)",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 11 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "redis_memory_used_bytes. The app Redis runs with no maxmemory limit (no redis_memory_max_bytes series exists — utilization vs limit is honestly N/A, not fabricated).",
+      "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] },
+      "targets": [ { "expr": "redis_memory_used_bytes{job=\"redis-exporters\"}", "legendFormat": "used" } ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Redis connected clients (app instance)",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 11 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "redis_connected_clients — includes the api, worker, beat and exporter connections.",
+      "targets": [ { "expr": "redis_connected_clients{job=\"redis-exporters\"}", "legendFormat": "clients" } ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Redis commands / sec (app instance)",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 11 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "rate(redis_commands_processed_total) — overall operations throughput.",
+      "targets": [ { "expr": "rate(redis_commands_processed_total{job=\"redis-exporters\"}[5m])", "legendFormat": "ops/s" } ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Redis keyspace hits vs misses (app instance)",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 18 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Cache effectiveness from INFO stats — a falling hit ratio usually means broker/Celery churn, not cache issues.",
+      "targets": [
+        { "expr": "rate(redis_keyspace_hits_total{job=\"redis-exporters\"}[5m])", "legendFormat": "hits" },
+        { "expr": "rate(redis_keyspace_misses_total{job=\"redis-exporters\"}[5m])", "legendFormat": "misses" }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Celery workers reachable",
+      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 18 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "1 = worker inspect() probe succeeds (30s loop, served from job fraud-workers). 0 = no reachable worker/broker. No data = worker metrics endpoint itself down (see panel 20).",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "fraud_celery_workers_reachable", "legendFormat": "reachable" } ]
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Celery workers online",
+      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 18 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Worker hostnames responding to inspect().stats().",
+      "targets": [ { "expr": "fraud_celery_workers_online", "legendFormat": "workers" } ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Celery task outcomes (by status)",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 25 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "sum by (status) over fraud_celery_tasks_total — started / succeeded / failed / retried, aggregated across worker child processes (fraud-workers job).",
+      "targets": [ { "expr": "sum by (status) (rate(fraud_celery_tasks_total[5m]))", "legendFormat": "{{status}}" } ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Celery task duration p95 (by task)",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 25 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "histogram_quantile over fraud_celery_task_duration_seconds (successes only).",
+      "targets": [ { "expr": "histogram_quantile(0.95, sum by (le, task) (rate(fraud_celery_task_duration_seconds_bucket[5m])))", "legendFormat": "{{task}}" } ]
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Celery active tasks (signal-based, by task)",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 25 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "prerun/postrun delta per task (livesum across prefork children) — currently EXECUTING tasks.",
+      "targets": [ { "expr": "sum by (task) (fraud_celery_active_tasks)", "legendFormat": "{{task}}" } ]
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "Celery reserved tasks (inspect-based)",
+      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Prefetched-but-not-executing tasks from the periodic inspect loop. NaN = inspect unavailable — an HONEST 'unavailable', never a fabricated 0.",
+      "targets": [ { "expr": "fraud_celery_reserved_tasks", "legendFormat": "reserved" } ]
+    },
+    {
+      "id": 19,
+      "type": "timeseries",
+      "title": "Worker heartbeats",
+      "gridPos": { "h": 7, "w": 9, "x": 6, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "rate(fraud_celery_worker_heartbeats_total) — flat-lining to 0 means the worker stopped beating (down or wedged); plus worker starts (rate of fraud_celery_worker_starts_total) showing restarts.",
+      "targets": [
+        { "expr": "rate(fraud_celery_worker_heartbeats_total[5m])", "legendFormat": "heartbeats" },
+        { "expr": "rate(fraud_celery_worker_starts_total[15m])", "legendFormat": "starts" }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "stat",
+      "title": "Worker metrics endpoint up",
+      "gridPos": { "h": 7, "w": 9, "x": 15, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "up{job=fraud-workers} (worker:9808) — the source of every fraud_celery_* series above. 0 = worker process down (its Celery healthcheck will fire too).",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "up{job=\"fraud-workers\"}", "legendFormat": "worker metrics" } ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Queue depth + broker reachable (DB/app-side gauges)",
+      "gridPos": { "h": 7, "w": 24, "x": 0, "y": 39 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "fraud_celery_queue_depth (Redis LLEN, fraud-api job) and fraud_broker_reachable — the pre-existing app-side signals, kept here for one-glance backlog context alongside the new worker telemetry.",
+      "targets": [
+        { "expr": "fraud_celery_queue_depth", "legendFormat": "{{queue}}" },
+        { "expr": "fraud_broker_reachable", "legendFormat": "broker" }
+      ]
+    }
+  ]
+}

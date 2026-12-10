@@ -12,11 +12,13 @@ contract (human decisions only)."""
 
 from __future__ import annotations
 
+import time
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from pydantic import ValidationError
 
 from ..common.logging import log_event
+from ..observability import agent_metrics
 from .patterns import (
     analyze_transaction,
     build_rag_query,
@@ -61,6 +63,7 @@ def _normalize_prediction(raw: Any) -> Tuple[Optional[dict], Optional[str]]:
 # Node 1 — validate inputs and derive deterministic transaction context
 # ---------------------------------------------------------------------
 
+
 def transaction_context_analysis(state: dict) -> dict:
     investigation_id = state.get("investigation_id") or "unknown"
     errors = []
@@ -70,17 +73,13 @@ def transaction_context_analysis(state: dict) -> dict:
     try:
         tx = TransactionDetails.model_validate(state.get("transaction") or {})
     except ValidationError as exc:
-        fields = sorted(
-            {str(err["loc"][0]) for err in exc.errors() if err.get("loc")}
-        )
+        fields = sorted({str(err["loc"][0]) for err in exc.errors() if err.get("loc")})
         errors.append(
             "invalid or missing transaction fields: "
             + (", ".join(fields) if fields else "unspecified")
         )
 
-    prediction, prediction_error = _normalize_prediction(
-        state.get("model_prediction")
-    )
+    prediction, prediction_error = _normalize_prediction(state.get("model_prediction"))
     if prediction_error and (state.get("prediction_status") or "") != "missing":
         # A missing prediction is a legitimate degraded mode (row recorded
         # it); anything else malformed is a validation error.
@@ -112,14 +111,13 @@ def transaction_context_analysis(state: dict) -> dict:
 # Node 2 — deterministic red-flag rules (no LLM, no fabrication)
 # ---------------------------------------------------------------------
 
+
 def suspicious_pattern_identification(state: dict) -> dict:
     if state.get("validation_error"):
         return {}  # routed around by the conditional edge; defensive
     tx = TransactionDetails.model_validate(state["transaction"])
     context = state.get("transaction_context", {})
-    indicators = [
-        i.model_dump() for i in identify_risk_indicators(tx, context)
-    ]
+    indicators = [i.model_dump() for i in identify_risk_indicators(tx, context)]
     rag_query = build_rag_query(tx, context, indicators)
     log_event(
         "investigation_patterns_identified",
@@ -134,33 +132,28 @@ def suspicious_pattern_identification(state: dict) -> dict:
 # Node 3 — evidence retrieval (Vector Search; Phase 8 wires the client)
 # ---------------------------------------------------------------------
 
+
 def rag_evidence_retrieval(state: dict, retriever: Callable[[str], dict]) -> dict:
     if state.get("validation_error"):
+        agent_metrics.RAG_RETRIEVALS.labels(status="skipped").inc()
         log_event("investigation_rag_retrieval", status="skipped")
         return {"retrieval_status": "skipped", "rag_documents": []}
 
     query = state.get("rag_query") or "fraud investigation red flags"
+    started = time.perf_counter()
     try:
         result = retriever(query)
-        documents = (
-            result.get("documents", [])
-            if isinstance(result, dict)
-            else list(result)
-        )
-        sources = (
-            result.get("sources")
-            if isinstance(result, dict)
-            else None
-        )
+        documents = result.get("documents", []) if isinstance(result, dict) else list(result)
+        sources = result.get("sources") if isinstance(result, dict) else None
         if sources is None:
-            sources = sorted(
-                {
-                    d.get("source", "")
-                    for d in documents
-                    if isinstance(d, dict)
-                }
-            )
+            sources = sorted({d.get("source", "") for d in documents if isinstance(d, dict)})
         status = "success" if documents else "empty"
+        elapsed = time.perf_counter() - started
+        agent_metrics.RAG_RETRIEVALS.labels(status=status).inc()
+        agent_metrics.RAG_DURATION.observe(elapsed)
+        agent_metrics.TOOL_INVOCATIONS.labels(tool="rag_retrieval", status=status).inc()
+        agent_metrics.TOOL_DURATION.labels(tool="rag_retrieval").observe(elapsed)
+        agent_metrics.RAG_DOCUMENTS.inc(len(documents))
         log_event("investigation_rag_retrieval", status=status)
         return {
             "retrieval_status": status,
@@ -168,6 +161,12 @@ def rag_evidence_retrieval(state: dict, retriever: Callable[[str], dict]) -> dic
             "sources": sources,
         }
     except Exception as exc:
+        elapsed = time.perf_counter() - started
+        agent_metrics.RAG_RETRIEVALS.labels(status="error").inc()
+        agent_metrics.RAG_DURATION.observe(elapsed)
+        agent_metrics.TOOL_INVOCATIONS.labels(tool="rag_retrieval", status="error").inc()
+        agent_metrics.TOOL_DURATION.labels(tool="rag_retrieval").observe(elapsed)
+        agent_metrics.ERRORS.labels(kind="rag").inc()
         log_event(
             "investigation_rag_retrieval",
             status="error",
@@ -183,6 +182,7 @@ def rag_evidence_retrieval(state: dict, retriever: Callable[[str], dict]) -> dic
 # ---------------------------------------------------------------------
 # Node 4 — correlate prediction + indicators + evidence (Llama 3.3 70B)
 # ---------------------------------------------------------------------
+
 
 def evidence_correlation(state: dict, llm_factory: Callable[[], Any]) -> dict:
     if state.get("validation_error"):
@@ -228,6 +228,7 @@ def evidence_correlation(state: dict, llm_factory: Callable[[], Any]) -> dict:
 # Node 5 — assemble the validated report via deterministic guardrails
 # ---------------------------------------------------------------------
 
+
 def investigation_report(state: dict) -> dict:
     investigation_id = state.get("investigation_id") or "unknown"
     validation_error = state.get("validation_error", "")
@@ -245,14 +246,10 @@ def investigation_report(state: dict) -> dict:
         degraded=bool(state.get("degraded")),
         validation_error=validation_error,
         prediction_status=state.get("prediction_status", "ok"),
-        degradation_reason=(
-            validation_error or state.get("investigation_error") or None
-        ),
+        degradation_reason=(validation_error or state.get("investigation_error") or None),
     )
 
-    status = (
-        "degraded" if (report.degraded or validation_error) else "ok"
-    )
+    status = "degraded" if (report.degraded or validation_error) else "ok"
     log_event(
         "investigation_report_assembled",
         status=status,
@@ -269,6 +266,7 @@ def investigation_report(state: dict) -> dict:
 # ---------------------------------------------------------------------
 # Node 6 — HUMAN approval (interrupt; the decision is never automated)
 # ---------------------------------------------------------------------
+
 
 def human_approval(state: dict) -> dict:
     """Pause execution and present the case to a human investigator.
@@ -290,9 +288,7 @@ def human_approval(state: dict) -> dict:
         "rag_findings": [
             {
                 "source": doc.get("source"),
-                "chunk_text": (doc.get("chunk_text") or "")[
-                    :REVIEW_CHUNK_PREVIEW_CHARS
-                ],
+                "chunk_text": (doc.get("chunk_text") or "")[:REVIEW_CHUNK_PREVIEW_CHARS],
             }
             for doc in state.get("rag_documents", [])
             if isinstance(doc, dict)
@@ -308,10 +304,7 @@ def human_approval(state: dict) -> dict:
     while True:
         decision_data = interrupt(prompt)
 
-        if (
-            isinstance(decision_data, dict)
-            and decision_data.get("decision") in VALID_DECISIONS
-        ):
+        if isinstance(decision_data, dict) and decision_data.get("decision") in VALID_DECISIONS:
             break
 
         prompt = {

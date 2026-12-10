@@ -536,4 +536,11 @@ def render_metrics(
         _update_kafka_gauges(session_factory)
     _update_queue_gauges(broker_url, queue_name)
     _update_replica_gauges(redis_read_urls)
-    return generate_latest(REGISTRY).decode("utf-8")
+    # U7.2: agent workflow metrics from the API process (the human
+    # resume path: fraud_agent_review_resumes_total, workflow_outcomes,
+    # llm/rag activity when the API process runs agent code). Separate
+    # registry (fraud_agent_* namespace only) appended to the same
+    # scrape; dashboards aggregate across the fraud-api/fraud-workers jobs.
+    from ..observability.agent_metrics import render_agent_metrics
+
+    return generate_latest(REGISTRY).decode("utf-8") + "\n" + render_agent_metrics().decode("utf-8")

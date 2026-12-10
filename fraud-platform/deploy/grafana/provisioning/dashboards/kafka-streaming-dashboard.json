@@ -1,0 +1,172 @@
+{
+  "title": "Fraud Platform — Kafka Streaming",
+  "uid": "fraud-platform-kafka",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": { "list": [] },
+  "description": "Kafka observability with THREE visibly separated telemetry planes (U7.2). (1) APPLICATION-LEVEL producer/consumer telemetry (job fraud-workers, worker:9808): the kafka/metrics.py client registry — previously implemented but never scraped — now served via the worker metrics server. These describe what the APP produced/consumed; they are NEVER proof of broker health. (2) BROKER-LEVEL telemetry (job kafka-exporter → host.docker.internal:9308): danielqsj/kafka-exporter v1.57.0 attached to the isolated 3-broker KRaft HA cluster (docker-compose.kafka-ha.yml). Covers broker count, topic partitions, ISR, under-replicated partitions, consumer-group offsets and lag. (3) NOT AVAILABLE, stated honestly: KRaft controller-quorum internals, request latency and broker JVM metrics are NOT exposed by kafka-exporter — they would need the JMX exporter, which is deliberately not configured; kafka_brokers==3 with ISR healthy is the practical proxy, verified at runtime by scripts/kafka-topics.sh quorum assertions, not claimed from this panel. Broker targets show 0 (DOWN) whenever the kafka-ha environment is not running — the default split topology. Runtime rendering UNVERIFIED from the authoring workspace (no Docker/Grafana).",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Kafka exporter up",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Scrape health of the kafka-exporter sidecar (host.docker.internal:9308). 0 = configured but unreachable — the kafka-ha environment is not running (default split topology).",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "up{job=\"kafka-exporter\"}", "legendFormat": "exporter" } ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Brokers visible",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "kafka_brokers from the exporter's metadata view. 3 = full HA cluster; 2 = one broker down but quorum survivable; <2 = cluster unavailable. No data = HA environment not deployed.",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "yellow", "value": 2 }, { "color": "green", "value": 3 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "kafka_brokers", "legendFormat": "brokers" } ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Under-replicated partitions (total)",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "sum over kafka_topic_partition_under_replicated_replica. 0 = every partition fully replicated (RF=3 healthy); >0 = replication degradation. No data = HA environment not deployed.",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "sum(kafka_topic_partition_under_replicated_replica)", "legendFormat": "URP" } ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Worker metrics endpoint up",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "up{job=fraud-workers} — source of every application-level fraud_kafka_* series below. 0 = worker down: application telemetry absent, but that says NOTHING about broker health (separate planes).",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "up{job=\"fraud-workers\"}", "legendFormat": "worker metrics" } ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Application producer throughput (messages/s, by phase)",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "APP-LEVEL: sum by (phase) over fraud_kafka_producer_messages_total (attempted | published | failed) — kafka/metrics.py client registry, now scraped via the worker. Present only while the producer runs.",
+      "targets": [ { "expr": "sum by (phase) (rate(fraud_kafka_producer_messages_total[5m]))", "legendFormat": "{{phase}}" } ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Application consumer throughput (messages/s)",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "APP-LEVEL: fraud_kafka_consumer_messages_total. Absent = consumer not running (Kafka disabled by default) — honest absence, not broker failure.",
+      "targets": [ { "expr": "sum(rate(fraud_kafka_consumer_messages_total[5m]))", "legendFormat": "consumed" } ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Application consumer outcomes (by outcome)",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "APP-LEVEL: processing outcomes (ingested | duplicate | dlq) — message-processing failure visibility is the dlq curve here plus panel 12 (audit write failures).",
+      "targets": [ { "expr": "sum by (outcome) (rate(fraud_kafka_consumer_outcomes_total[5m]))", "legendFormat": "{{outcome}}" } ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Application producer failures (by reason)",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 11 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "APP-LEVEL: classified (validation | transport) publish/flush failures — bounded labels, raw errors in the event_id log trail.",
+      "targets": [ { "expr": "sum by (reason) (rate(fraud_kafka_producer_failures_total[5m]))", "legendFormat": "{{reason}}" } ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Application processing duration p95 (s)",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 11 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "APP-LEVEL: histogram_quantile over fraud_kafka_consumer_processing_seconds.",
+      "targets": [ { "expr": "histogram_quantile(0.95, sum by (le) (rate(fraud_kafka_consumer_processing_seconds_bucket[5m])))", "legendFormat": "p95" } ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Application staleness — minutes since last success",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 11 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "APP-LEVEL: (time() − fraud_kafka_consumer_last_success_unixtime)/60, max over instances. Feeds the KafkaTelemetryStale alert. No data = consumer never ran (Kafka disabled).",
+      "targets": [ { "expr": "(time() - max(fraud_kafka_consumer_last_success_unixtime)) / 60", "legendFormat": "minutes" } ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "DLQ replays + audit write failures",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 18 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "APP-LEVEL: fraud_kafka_dlq_replays_total and fraud_kafka_audit_write_failures_total — recovery and consistency-error activity.",
+      "targets": [
+        { "expr": "sum(rate(fraud_kafka_dlq_replays_total[15m]))", "legendFormat": "dlq replays" },
+        { "expr": "sum(rate(fraud_kafka_audit_write_failures_total[15m]))", "legendFormat": "audit failures" }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Application consumer committed offsets (by topic)",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 18 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "APP-LEVEL: fraud_kafka_consumer_last_committed_offset per topic — offset PROGRESS (flat line = consumer stalled).",
+      "targets": [ { "expr": "max by (topic) (fraud_kafka_consumer_last_committed_offset)", "legendFormat": "{{topic}}" } ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Broker: topic partitions",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 25 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "BROKER-LEVEL: kafka_topic_partitions per topic (catalogue: 6/6/6/6/6/3 = 33 total). Divergence from the catalogue = topic drift.",
+      "targets": [ { "expr": "kafka_topic_partitions", "legendFormat": "{{topic}}" } ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Broker: in-sync replicas (per topic)",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 25 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "BROKER-LEVEL: sum by (topic) of kafka_topic_partition_in_sync_replica. Healthy = RF(3) × partitions per topic; sustained drops = ISR shrinkage (pair with panel 3 URP).",
+      "targets": [ { "expr": "sum by (topic) (kafka_topic_partition_in_sync_replica)", "legendFormat": "{{topic}}" } ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Broker: under-replicated partitions (by topic)",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 25 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "BROKER-LEVEL: sum by (topic) of kafka_topic_partition_under_replicated_replica — 0 everywhere is healthy; any non-zero line names the degraded topic.",
+      "targets": [ { "expr": "sum by (topic) (kafka_topic_partition_under_replicated_replica)", "legendFormat": "{{topic}}" } ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Broker: consumer-group current offsets",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "BROKER-LEVEL: kafka_consumergroup_current_offset per group/topic — broker-side consumer group status.",
+      "targets": [ { "expr": "kafka_consumergroup_current_offset", "legendFormat": "{{consumergroup}} @ {{topic}}" } ]
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Broker: consumer-group lag",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 32 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "BROKER-LEVEL: kafka_consumergroup_lag per group/topic — the authoritative consumer-lag signal, complementing the app-level staleness panel 10.",
+      "targets": [ { "expr": "kafka_consumergroup_lag", "legendFormat": "{{consumergroup}} @ {{topic}}" } ]
+    }
+  ]
+}
