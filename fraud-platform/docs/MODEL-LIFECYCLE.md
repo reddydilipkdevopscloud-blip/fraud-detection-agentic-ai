@@ -44,3 +44,49 @@ the orchestration fragment (`deploy/databricks/orchestration/`):
   from the gold table itself; schema version logged per run).
 * No fabricated metrics — every number this artifact produces exists
   only after a real prod run; this doc claims none.
+
+## U6 — Retraining trigger (2026-12-10)
+
+The audit gap "no scheduled retraining trigger" is filled at the
+REPOSITORY level by `src/fraud_platform/mlops/retraining.py` plus the
+`pipeline2_retraining_trigger` job (paused placeholder) in
+`deploy/databricks/orchestration/databricks.yml`. Original U6 commits
+were destroyed before being pushed; this is the verified rebuild —
+see `U6-RECOVERY-INVENTORY.md` at the repo root.
+
+### Trigger modes (recorded per run; none can bypass safety)
+
+| Mode | Meaning | Extra gate |
+| --- | --- | --- |
+| `scheduled` | cadence owned by the (paused) job schedule | validation + 5 gates |
+| `data-quality` (default) | additionally requires gold health `PASS` before anything runs | + gold DQ gate |
+| `manual` | operator Run Now | validation + 5 gates — never a bypass |
+
+### Non-negotiables (unchanged from U3)
+
+* Thresholds live ONLY in `pipeline2/training_gates.py` `GATES`
+  (0.60/0.60/0.60/0.70/0.80) — the trigger PARSES them and fails
+  closed if the source is missing/unparsable; they are never
+  duplicated.
+* Dataset validation (fail-closed: version, min rows, positive fraud
+  rows, null rate, gold health) runs BEFORE training for every mode.
+* No model registers when any gate fails; a post-run consistency
+  check (wrapper notebook) quarantines any version a gate-failed run
+  somehow produced.
+* Single-flight: file lock with TTL + stale takeover; ownership-guarded
+  release; released on success AND failure. The DAB job additionally
+  enforces `max_concurrent_runs: 1`.
+* **Champion promotion is NOT automated anywhere** — setting the
+  `champion` alias and updating `fraud-detection-serving` remain
+  manual operator decisions (runbook above).
+
+### Status
+
+* Implemented: yes (module, wrapper notebook, DAB job, config).
+* Unit-tested / integration-tested / full-suite-tested: yes — exact
+  counts in IMPLEMENTATION_TRACKER.md's 2026-12-10 U6 entry.
+* Configured locally: yes (repo-only).
+* NOT deployed, NOT scheduled (job placeholder is PAUSED; going live
+  is an explicit operator approval).
+* Records land in the append-only `audit_events` table
+  (`entity_type='retraining'`) via the operator record sink.

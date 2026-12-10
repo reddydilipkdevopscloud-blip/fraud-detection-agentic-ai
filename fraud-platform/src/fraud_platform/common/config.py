@@ -264,6 +264,23 @@ class Settings(BaseSettings):
     # never logged.
     kafka_security_config_file: Optional[str] = None
 
+    # --- MLOps retraining trigger (U6, additive) ------------------------
+    # Safety is never configurable: dataset validation and the five
+    # training gates run for EVERY mode. These knobs only shape the
+    # trigger (src/fraud_platform/mlops/retraining.py).
+    # scheduled | data-quality (default, gate on gold health) | manual
+    retraining_default_mode: str = "data-quality"
+    # TTL of the single-flight retraining lock (stale takeover after)
+    retraining_lock_ttl_seconds: float = 3600.0
+    # Dataset validation bounds (fail-closed outside them)
+    retraining_min_training_rows: int = 1000
+    retraining_max_null_rate: float = 0.05
+    # Lock file location (operator overridable; tmp default)
+    retraining_lock_path: Optional[str] = None
+    # Explicit path to the authoritative GATES notebook source; the
+    # default resolves the repo checkout beside the installed package
+    retraining_gates_path: Optional[str] = None
+
 
 @lru_cache
 def get_settings() -> Settings:

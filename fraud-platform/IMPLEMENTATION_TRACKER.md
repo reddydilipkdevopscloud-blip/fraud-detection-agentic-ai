@@ -1934,3 +1934,89 @@ pre-existing `workspace.fraud_detection` untouched):
 - **Untouched**: consumer/producer/audit/replay runtime logic, fraud API,
   migrations 0001-0005 chain, prod lockfile, k8s manifests, CI
   workflows, agent app, production databases.
+
+## 2026-12-10 — U6 MLOps retraining trigger (REBUILD — original U6 commits cc9a800/3db3637 destroyed by environment wipes, never pushed; rebuilt from the preserved design spec on kafka/real-broker-path @ be08cf8 in the fraud-u6-rebuild clone — see U6-RECOVERY-INVENTORY.md)
+
+- **Scope**: repository-level only. UNCOMMITTED changes for review —
+  nothing deployed, scheduled, run in Databricks, or pushed; no model
+  registered or promoted; no migrations (records reuse the existing
+  append-only `audit_events` table).
+- **NEW `src/fraud_platform/mlops/retraining.py`** (501 lines) —
+  `RetrainingTrigger`: mode-aware (scheduled / data-quality /
+  manual — each recorded distinctly per run); dataset validation
+  BEFORE training, fail-closed, for EVERY mode (manual can never
+  bypass validation or gates); the five thresholds are PARSED from
+  the authoritative `deploy/databricks/pipeline2/training_gates.py`
+  `GATES` dict (never redefined; missing/unparsable/incomplete source
+  → `GatesUnavailableError`, the trigger refuses to run at all);
+  registration called ONLY when all five gates pass; NO promotion API
+  (champion alias + endpoint updates stay manual operator steps);
+  file-based single-flight TTL lock (atomic O_EXCL acquire, stale
+  takeover after TTL with takeover provenance recorded, malformed
+  locks never stolen, ownership-guarded release so a run can never
+  release another run's lock, explicit release on success AND
+  failure); full `RetrainingRecord` per attempt (run_id, trigger,
+  timestamps, metrics, gate evaluations, validation outcome,
+  model_version, mlflow_run_id, failure reason + error class — no
+  secrets) with `to_dict()` and an injectable record sink.
+- **`src/fraud_platform/common/config.py`** — additive settings only:
+  retraining_default_mode / lock TTL / lock path / min rows / max
+  null rate / gates path (FRAUD_-prefixed, no defaults weakened).
+- **Tests (NEW)**: `tests/unit/test_retraining.py` — 28 test
+  functions / 32 pytest items incl. authoritative GATES pinned to the
+  documented table (0.60/0.60/0.60/0.70/0.80 parsed from the real
+  source), fail-closed on missing/unparsable/incomplete GATES, each of
+  the five thresholds at its boundary, manual override cannot bypass
+  validation or gates, registration blocked on any gate fail +
+  allowed on all-pass, lock acquire/contention/TTL-takeover/malformed/
+  release-after-success-and-failure/ownership, training/evaluation/
+  registration failure reporting, metadata round-trip, no-promotion
+  API scan, invalid trigger mode rejected.
+  `tests/integration/test_retraining.py` — 7 tests against real
+  PostgreSQL (migrations to head): end-to-end records persisted to
+  audit_events (completed / gates_failed / declined / rejected /
+  lock_contention / training_failed), full metadata in the audit
+  details JSONB, lock released after failure; training/registration
+  are injected callables — no MLflow, no Databricks, no actual model
+  registration.
+- **NEW `deploy/databricks/pipeline2/retraining_trigger.py`** —
+  dbutils wrapper notebook (widgets: mode/git_sha/gold_table/
+  gates_path; dataset summary computed from gold, fail-closed UNKNOWN
+  health; delegates training/registration to the existing training_gates
+  notebook; register_fn VERIFIES the version created during the run;
+  post-run defense-in-depth consistency check that a gates-failed run
+  registered NOTHING; manual promotion steps documented as
+  deliberately manual). AUTHORED, NOT DEPLOYED/NOT RUN.
+- **`deploy/databricks/orchestration/databricks.yml`** — added job
+  `pipeline2_retraining_trigger` (max_concurrent_runs: 1; paused
+  weekly QUARTZ placeholder 0 0 3 ? * MON Australia/Sydney; mode
+  parameter so scheduled + manual share one job; max_retries: 0 —
+  failed gates must not retry blind). pyyaml-validated; existing
+  pipeline1_to_2_chain + pipeline3_rag_ops intact. FRAGMENT ONLY —
+  NOT DEPLOYED.
+- **`docs/MODEL-LIFECYCLE.md`** — appended U6 section (trigger modes,
+  single-flight, records; implemented vs unit/integration/full-suite
+  tested vs configured-locally vs NOT deployed/scheduled; promotion
+  stays manual).
+- **Validation (all executed 2026-12-10 against isolated embedded
+  PostgreSQL 18.6 — migrations to head; kafka-branch clean-tree baseline
+  348 passed / 6 skipped + the 39 new U6 tests = exact match, no
+  regressions)**:
+  - `python -m pytest tests/unit/test_retraining.py -q`:
+    **32 passed** in 0.73s
+  - `python -m pytest tests/integration/test_retraining.py -q`
+    (FRAUD_DATABASE_URL=embedded PG): **7 passed** in 0.67s
+  - `python -m pytest -q` (FULL canonical suite):
+    **387 passed, 6 skipped** in 13.81s (5 kafka-live broker-gated
+    skips — no Docker broker in this environment — plus 1 repo-root
+    walk skip; both pre-existing, deliberate)
+  - `ruff check src tests`: **All checks passed** (after fixing 2 B904
+    + 1 F401 found in the new code)
+  - compile check (`compile()` over all 106 .py in src+tests —
+    compileall cannot be used: /Workspace rejects `__pycache__`
+    writes; PYTHONDONTWRITEBYTECODE=1 throughout):
+    **0 failures**
+  - 1 test bug found and fixed during validation
+    (test_concurrent_execution_rejected originally locked a different
+    file than the trigger — a TEST defect, module behavior was
+    correct).
