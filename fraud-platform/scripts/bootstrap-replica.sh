@@ -13,7 +13,8 @@
 #   scripts/bootstrap-replica.sh
 #
 # Environment overrides: HA_COMPOSE_FILE, HA_PG_USER, HA_PG_DB,
-# HA_PG_PASSWORD, HA_PG_REPL_USER, HA_PG_REPL_PASSWORD (all dev-drill defaults).
+# HA_PG_PASSWORD, HA_PG_REPL_USER, HA_PG_REPL_PASSWORD,
+# HA_PG_MONITOR_USER, HA_PG_MONITOR_PASSWORD (all dev-drill defaults).
 set -euo pipefail
 
 COMPOSE_FILE="${HA_COMPOSE_FILE:-deploy/docker/docker-compose.ha.yml}"
@@ -22,6 +23,8 @@ PG_DB="${HA_PG_DB:-fraud_ha}"
 PG_PASSWORD="${HA_PG_PASSWORD:-ha-drill-only}"
 REPL_USER="${HA_PG_REPL_USER:-replicator}"
 REPL_PASSWORD="${HA_PG_REPL_PASSWORD:-ha-drill-only}"
+MON_USER="${HA_PG_MONITOR_USER:-ha_monitor}"
+MON_PASSWORD="${HA_PG_MONITOR_PASSWORD:-ha-drill-only}"
 PGDATA_DIR="/var/lib/postgresql/data"
 
 say()  { echo "[bootstrap-replica] $*"; }
@@ -56,6 +59,21 @@ SELECT format('CREATE ROLE %I WITH LOGIN REPLICATION PASSWORD %L', :'ru', :'rp')
  WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'ru') \gexec
 SELECT format('ALTER ROLE %I WITH LOGIN REPLICATION PASSWORD %L', :'ru', :'rp')
  WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'ru') \gexec
+SQL
+
+# --- 2b) least-privilege monitoring role for postgres_exporter ----------
+# LOGIN + pg_monitor (read-only stats views: pg_stat_replication,
+# pg_stat_wal_receiver, pg_is_in_recovery) — NO superuser, NO writes.
+# Created on the PRIMARY; the role definition streams to the replica via
+# WAL, so ha-pg-replica-exporter authenticates with the same role.
+# (GRANT pg_monitor verified against real PostgreSQL 18.6 on 2026-12-11.)
+say "ensuring monitoring role '$MON_USER' (LOGIN + pg_monitor) ..."
+dc exec -T -e PGPASSWORD="$PG_PASSWORD" pg-ha-primary \
+  psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 \
+  -v mu="$MON_USER" -v mp="$MON_PASSWORD" <<'SQL'
+SELECT format('CREATE ROLE %I WITH LOGIN PASSWORD %L', :'mu', :'mp')
+ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'mu') \gexec
+GRANT pg_monitor TO :"mu";
 SQL
 
 # --- 3) pg_hba.conf replication entry (idempotent append + reload) ------

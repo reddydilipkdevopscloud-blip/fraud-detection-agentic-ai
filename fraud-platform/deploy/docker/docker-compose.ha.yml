@@ -7,20 +7,20 @@
 #
 # Host ports deliberately AVOID 5432 (reserved for any real/application
 # PostgreSQL):  primary 5433, replica 5434, redis primary 6380, replica
-# 6381, sentinels 26380-26382, redis exporters 9130/9131.
+# 6381, sentinels 26380-26382, redis exporters 9130/9131, postgres
+# exporters 9132/9133 (exporter-internal port 9187).
 #
 # Runbook (see docs/infrastructure/*.md for full detail):
 #   cd <repo>/fraud-platform
-#   docker compose -f deploy/docker/docker-compose.ha.yml up -d \
-#     pg-ha-primary redis-ha-primary redis-ha-replica \
-#     redis-ha-sentinel-1 redis-ha-sentinel-2 redis-ha-sentinel-3 \
-#     ha-redis-primary-exporter ha-redis-replica-exporter
+#   docker compose -f deploy/docker/docker-compose.ha.yml up -d   # everything
 #   scripts/bootstrap-replica.sh      # pg_basebackup -R (safe, guarded)
+#                                 # also creates the ha_monitor (pg_monitor) role
 #   scripts/replication-status.sh     # streaming + lag + read-only checks
 #   scripts/redis-ha-drill.sh         # sentinel failover drill
 #
 # Credentials: development drill defaults only. Override via env
-# (HA_PG_PASSWORD, HA_PG_REPL_PASSWORD) — never real production secrets.
+# (HA_PG_PASSWORD, HA_PG_REPL_PASSWORD, HA_PG_MONITOR_PASSWORD) — never
+# real production secrets.
 
 name: fraud-platform-ha
 
@@ -199,6 +199,47 @@ services:
     depends_on:
       redis-ha-replica:
         condition: service_healthy
+    restart: unless-stopped
+
+  # --- PostgreSQL exporters (custom-query based, least privilege) --------
+  # prometheuscommunity/postgres_exporter v0.15.0, pinned. Connects with the
+  # dedicated `ha_monitor` role (LOGIN + pg_monitor, created idempotently by
+  # scripts/bootstrap-replica.sh — NO superuser, NO write privileges).
+  # Metric names come from deploy/docker/postgres-exporter-queries.yml
+  # (ha_pg_replication_byte_lag / ha_pg_in_recovery /
+  #  ha_pg_wal_receiver_active + the built-in pg_up), NOT from assumed
+  # built-in collector names. Mount path is relative to this compose file's
+  # directory (deploy/docker/).
+  ha-pg-primary-exporter:
+    image: prometheuscommunity/postgres_exporter:v0.15.0
+    command: ["--config.file=/queries/queries.yml"]
+    environment:
+      DATA_SOURCE_URI: postgresql://pg-ha-primary:5432/${HA_PG_DB:-fraud_ha}?sslmode=disable
+      DATA_SOURCE_USER: ${HA_PG_MONITOR_USER:-ha_monitor}
+      DATA_SOURCE_PASS: ${HA_PG_MONITOR_PASSWORD:-ha-drill-only}
+    volumes:
+      - ./postgres-exporter-queries.yml:/queries/queries.yml:ro
+    ports:
+      - "9132:9187"
+    depends_on:
+      pg-ha-primary:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ha-pg-replica-exporter:
+    image: prometheuscommunity/postgres_exporter:v0.15.0
+    command: ["--config.file=/queries/queries.yml"]
+    environment:
+      DATA_SOURCE_URI: postgresql://pg-ha-replica:5432/${HA_PG_DB:-fraud_ha}?sslmode=disable
+      DATA_SOURCE_USER: ${HA_PG_MONITOR_USER:-ha_monitor}
+      DATA_SOURCE_PASS: ${HA_PG_MONITOR_PASSWORD:-ha-drill-only}
+    volumes:
+      - ./postgres-exporter-queries.yml:/queries/queries.yml:ro
+    ports:
+      - "9133:9187"
+    depends_on:
+      pg-ha-replica:
+        condition: service_started
     restart: unless-stopped
 
 volumes:

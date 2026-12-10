@@ -11,6 +11,7 @@ runbooks).
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -47,6 +48,13 @@ DOC_NAMES = (
 )
 PROMETHEUS_YML = ROOT / "deploy" / "prometheus" / "prometheus.yml"
 ALERTS_YML = ROOT / "deploy" / "prometheus" / "alerts.yml"
+PG_EXPORTER_QUERIES = ROOT / "deploy" / "docker" / "postgres-exporter-queries.yml"
+HA_DASHBOARD_JSON = (
+    ROOT / "deploy" / "grafana" / "provisioning" / "dashboards" / "ha-infrastructure-dashboard.json"
+)
+EXISTING_DASHBOARD_JSON = (
+    ROOT / "deploy" / "grafana" / "provisioning" / "dashboards" / "fraud-platform-dashboard.json"
+)
 
 # Alert names present in alerts.yml BEFORE the HPA pass — the additive
 # contract requires every one of them to remain, unchanged.
@@ -90,6 +98,8 @@ def test_ha_compose_is_an_isolated_project() -> None:
         "redis-ha-sentinel-3",
         "ha-redis-primary-exporter",
         "ha-redis-replica-exporter",
+        "ha-pg-primary-exporter",
+        "ha-pg-replica-exporter",
     }
 
 
@@ -119,6 +129,56 @@ def test_ha_compose_primary_wal_settings() -> None:
     replica_volumes = data["services"]["pg-ha-replica"]["volumes"]
     assert "ha-wal-archive:/wal_archive" in primary_volumes
     assert "ha-wal-archive:/wal_archive" in replica_volumes
+
+
+def test_pg_exporter_services_least_privilege_and_pinned() -> None:
+    """postgres_exporter services: pinned image, custom queries, env-var
+    credentials (no literal secrets), container-internal 5432 only."""
+    data = _load(COMPOSE_HA)
+    expected = {
+        "ha-pg-primary-exporter": ("pg-ha-primary", "9132:9187"),
+        "ha-pg-replica-exporter": ("pg-ha-replica", "9133:9187"),
+    }
+    for svc, (db_host, port_binding) in expected.items():
+        spec = data["services"][svc]
+        assert spec["image"] == "prometheuscommunity/postgres_exporter:v0.15.0"
+        assert spec["command"] == ["--config.file=/queries/queries.yml"]
+        env = spec["environment"]
+        assert db_host in env["DATA_SOURCE_URI"]
+        assert "sslmode=disable" in env["DATA_SOURCE_URI"]
+        # credentials via env interpolation — never a literal password value
+        assert env["DATA_SOURCE_USER"] == "${HA_PG_MONITOR_USER:-ha_monitor}"
+        assert env["DATA_SOURCE_PASS"].startswith("${HA_PG_MONITOR_PASSWORD")
+        assert "./postgres-exporter-queries.yml:/queries/queries.yml:ro" in spec["volumes"]
+        assert spec["ports"] == [port_binding]
+        assert db_host in spec["depends_on"]
+
+
+def test_pg_exporter_queries_define_the_alert_metrics() -> None:
+    """The custom queries file must define exactly the metric names the
+    alert rules and dashboard consume (no assumed built-in collector names)."""
+    data = _load(PG_EXPORTER_QUERIES)
+    assert set(data) == {"ha_pg_replication", "ha_pg_recovery"}
+    repl = data["ha_pg_replication"]
+    assert "pg_stat_replication" in repl["query"]
+    assert "pg_wal_lsn_diff(sent_lsn, replay_lsn)" in repl["query"]
+    metrics = {name: cfg["usage"] for item in repl["metrics"] for name, cfg in item.items()}
+    assert metrics["byte_lag"] == "GAUGE"
+    assert metrics["application_name"] == "LABEL"
+    rec = data["ha_pg_recovery"]
+    assert "pg_is_in_recovery()" in rec["query"]
+    rec_metrics = {name: cfg["usage"] for item in rec["metrics"] for name, cfg in item.items()}
+    assert rec_metrics == {"in_recovery": "GAUGE", "wal_receiver_active": "GAUGE"}
+
+
+def test_bootstrap_creates_least_privilege_monitor_role() -> None:
+    text = SCRIPTS["bootstrap-replica"].read_text()
+    assert "ha_monitor" in text
+    assert "GRANT pg_monitor" in text
+    # the monitoring role section must NOT grant replication or superuser
+    section = text.split("--- 2b)")[1].split("--- 3)")[0]
+    assert "REPLICATION" not in section
+    assert "SUPERUSER" not in section
 
 
 def test_ha_compose_sentinel_quorum_and_exporter_parity() -> None:
@@ -277,6 +337,86 @@ def test_prometheus_jobs_additive_and_unique() -> None:
     jobs = [j["job_name"] for j in data["scrape_configs"]]
     assert len(jobs) == len(set(jobs)), f"duplicate scrape jobs: {jobs}"
     assert {"prometheus", "fraud-api", "redis-exporters"} <= set(jobs)
-    ha_job = next(j for j in data["scrape_configs"] if j["job_name"] == "ha-redis-exporters")
-    targets = {t for cfg in ha_job["static_configs"] for t in cfg["targets"]}
-    assert targets == {"host.docker.internal:9130", "host.docker.internal:9131"}
+    targets = {
+        job["job_name"]: {
+            t for cfg in job.get("static_configs", []) for t in cfg.get("targets", [])
+        }
+        for job in data["scrape_configs"]
+    }
+    assert targets["ha-redis-exporters"] == {
+        "host.docker.internal:9130",
+        "host.docker.internal:9131",
+    }
+    assert targets["ha-postgres-exporters"] == {
+        "host.docker.internal:9132",
+        "host.docker.internal:9133",
+    }
+
+
+def test_pg_alert_rules_use_emitted_metrics() -> None:
+    """PgHa alert expressions must reference metrics the exporter actually
+    emits (custom-query names + the built-in up series), not assumed ones."""
+    data = _load(ALERTS_YML)
+    rules = {r["alert"]: r for g in data["groups"] for r in g["rules"]}
+    assert rules["PgHaReplicationDown"]["expr"] == 'up{job="ha-postgres-exporters"} == 0'
+    assert rules["PgHaReplicationLagHigh"]["expr"] == "ha_pg_replication_byte_lag > 10485760"
+    # the old assumed metric name must be gone
+    for rule in rules.values():
+        assert "pg_replication_lag{" not in str(rule)
+
+
+# --- HA Grafana dashboard (draft) ----------------------------------------
+
+
+ALLOWED_DASHBOARD_METRICS = {
+    "up",
+    "redis_up",
+    "redis_master_link_up",
+    "ha_pg_in_recovery",
+    "ha_pg_replication_byte_lag",
+    "ALERTS",
+    "fraud_kafka_last_consumed_unixtime",
+    "time",
+}
+
+
+def test_ha_grafana_dashboard_valid_and_separate() -> None:
+    dashboard = json.loads(HA_DASHBOARD_JSON.read_text())
+    assert dashboard["uid"] == "fraud-platform-ha"
+    assert dashboard["schemaVersion"] == 39
+    assert dashboard["title"] != "Fraud Platform — Operations"  # separate dashboard
+    # the existing dashboard must still exist, untouched, with its own uid
+    existing = json.loads(EXISTING_DASHBOARD_JSON.read_text())
+    assert existing["uid"] == "fraud-platform-ops"
+    assert existing["uid"] != dashboard["uid"]
+
+    titles = [p["title"] for p in dashboard["panels"]]
+    for expected in (
+        "primary exporter up",
+        "replica exporter up",
+        "replica in recovery",
+        "WAL lag",
+        "master link up",
+        "HA alert rules firing",
+        "Kafka app telemetry staleness",
+        "NOT shown (honest N/A)",
+    ):
+        assert any(expected.lower() in t.lower() for t in titles), f"missing panel: {expected}"
+
+    used_metrics = set()
+    for panel in dashboard["panels"]:
+        if panel["type"] == "text":
+            continue
+        # datasource convention must match the existing dashboard (prometheus)
+        assert panel["datasource"]["type"] == "prometheus"
+        for target in panel.get("targets", []):
+            assert target["expr"], f"panel {panel['id']} has an empty expr"
+            # strip label matchers so job/instance VALUES are not mistaken
+            # for metric names, then collect the remaining identifiers
+            expr = re.sub(r"\{[^}]*\}", "", target["expr"])
+            for token in re.findall(r"[a-zA-Z_][a-zA-Z0-9_]*", expr):
+                if token in {"or", "vector", "count", "by", "ha"}:
+                    continue
+                used_metrics.add(token)
+    unsupported = used_metrics - ALLOWED_DASHBOARD_METRICS
+    assert not unsupported, f"dashboard references unverified metrics: {unsupported}"

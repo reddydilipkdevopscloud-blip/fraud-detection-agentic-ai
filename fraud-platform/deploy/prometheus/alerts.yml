@@ -114,25 +114,28 @@ groups:
   - name: ha-infrastructure
     interval: 30s
     rules:
-      # PostgreSQL replication: expected-but-absent (no postgres_exporter
-      # deployed yet) + lag when an exporter is added later.
+      # PostgreSQL replication: exporter reachability (up series exists only
+      # while the HA environment runs — absent = inactive, honest N/A) +
+      # replication byte lag from the custom query in
+      # deploy/docker/postgres-exporter-queries.yml (ha_pg_replication_byte_lag
+      # = pg_wal_lsn_diff(sent_lsn, replay_lsn) per streaming replica).
       - alert: PgHaReplicationDown
-        expr: absent(up{job="ha-postgres-exporters"})
+        expr: up{job="ha-postgres-exporters"} == 0
         for: 10m
         labels:
           severity: warning
         annotations:
-          summary: "HA PostgreSQL exporter telemetry missing"
-          description: "No 'up' series for ha-postgres-exporters for 10m — inactive-until-exporter by design: add a postgres_exporter scrape job for the HA pair (see docs/infrastructure/monitoring-and-alerting.md), or ignore if the HA environment is intentionally not deployed."
+          summary: "HA PostgreSQL exporter scrape target is DOWN"
+          description: "The fraud-platform-ha postgres_exporter (9132 primary / 9133 replica) cannot be scraped. With the HA environment intentionally absent there is no 'up' series at all and this rule stays inactive (honest N/A)."
 
       - alert: PgHaReplicationLagHigh
-        expr: pg_replication_lag{job="ha-postgres-exporters"} > 10485760
+        expr: ha_pg_replication_byte_lag > 10485760
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "HA PostgreSQL replica lag above 10 MiB for 5m"
-          description: "Streaming replica is falling behind the primary — check scripts/replication-status.sh output and pg_stat_replication."
+          description: "Streaming replica is falling behind the primary (pg_wal_lsn_diff sent vs replayed, custom query ha_pg_replication_byte_lag) — check scripts/replication-status.sh output and pg_stat_replication."
 
       # Redis HA: exporter reachability + replica master-link health.
       - alert: RedisHaExporterDown

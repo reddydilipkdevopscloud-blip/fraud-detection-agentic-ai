@@ -1,0 +1,191 @@
+{
+  "title": "Fraud Platform — HA Infrastructure",
+  "uid": "fraud-platform-ha",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": { "list": [] },
+  "description": "DRAFT for review — offline JSON-validated only; NOT runtime-verified against a live Grafana/Prometheus (no Docker in the authoring workspace). Covers the ISOLATED fraud-platform-ha environment (deploy/docker/docker-compose.ha.yml). Honest-absence convention: with the HA environment not running, the ha-* scrape targets are absent and every ha-* panel shows 'No data' — that is the truth, not an outage.",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "HA PostgreSQL — primary exporter up",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Scrape health of the HA primary's postgres_exporter (host.docker.internal:9132). 1 = up. Absent (No data) = the HA environment is not running on this host.",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "targets": [ { "expr": "up{job=\"ha-postgres-exporters\", instance=~\".*:9132\"}", "legendFormat": "primary exporter" } ]
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "HA PostgreSQL — replica exporter up",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Scrape health of the HA replica's postgres_exporter (host.docker.internal:9133). 1 = up.",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "targets": [ { "expr": "up{job=\"ha-postgres-exporters\", instance=~\".*:9133\"}", "legendFormat": "replica exporter" } ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "HA PostgreSQL — replica in recovery (expect 1)",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "ha_pg_in_recovery from the replica exporter (custom query, deploy/docker/postgres-exporter-queries.yml): 1 = read-only standby, 0 = promoted/writable.",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "targets": [ { "expr": "ha_pg_in_recovery{job=\"ha-postgres-exporters\", instance=~\".*:9133\"}", "legendFormat": "replica in recovery" } ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "HA PostgreSQL — primary in recovery (expect 0)",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "ha_pg_in_recovery from the primary exporter: 0 = normal primary. 1 during a promotion drill (primary diverged) — reset expected.",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "targets": [ { "expr": "ha_pg_in_recovery{job=\"ha-postgres-exporters\", instance=~\".*:9132\"}", "legendFormat": "primary in recovery" } ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "HA PostgreSQL — replica WAL lag (bytes, sent vs replayed)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "ha_pg_replication_byte_lag = pg_wal_lsn_diff(sent_lsn, replay_lsn) per streaming replica (custom query; labels: application_name/state). One series per attached replica; no series = no replica attached. Alert PgHaReplicationLagHigh fires above 10 MiB for 5m.",
+      "fieldConfig": {
+        "defaults": { "unit": "bytes" },
+        "overrides": []
+      },
+      "targets": [ { "expr": "ha_pg_replication_byte_lag", "legendFormat": "{{application_name}} ({{state}})" } ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "HA exporters — scrape target health (all)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "up series for both HA scrape jobs (ha-postgres-exporters :9132/:9133, ha-redis-exporters :9130/:9131). Targets show 1 while scraped, 0 while a target exists but fails, absent while the HA environment is not running (honest absence).",
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "targets": [ { "expr": "up{job=~\"ha-postgres-exporters|ha-redis-exporters\"}", "legendFormat": "{{instance}}" } ]
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "HA Redis — primary exporter up",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Scrape health of the HA Redis primary exporter (redis_up convention, host.docker.internal:9130).",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "targets": [ { "expr": "redis_up{job=\"ha-redis-exporters\", instance=~\".*:9130\"}", "legendFormat": "redis primary exporter" } ]
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "HA Redis — replica exporter up",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Scrape health of the HA Redis replica exporter (host.docker.internal:9131).",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "targets": [ { "expr": "redis_up{job=\"ha-redis-exporters\", instance=~\".*:9131\"}", "legendFormat": "redis replica exporter" } ]
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "HA Redis — replica master link up",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "redis_master_link_up from the replica exporter (oliver006/redis_exporter v1.66.0 exposes the INFO replication master_link_status field as this gauge on replica instances). 1 = replica synced to master. Verify the series exists at first runtime — panel intentionally shows No data until then.",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "targets": [ { "expr": "redis_master_link_up{job=\"ha-redis-exporters\"}", "legendFormat": "{{instance}}" } ]
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "HA alert rules firing (ha-infrastructure)",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 12 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Count of firing alerts from the Prometheus ha-infrastructure group (PgHaReplicationDown, PgHaReplicationLagHigh, RedisHaExporterDown, RedisHaReplicaLinkDown).",
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] }
+        },
+        "overrides": []
+      },
+      "targets": [ { "expr": "count(ALERTS{alertgroup=\"ha-infrastructure\", alertstate=\"firing\"}) or vector(0)", "legendFormat": "firing" } ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "HA Redis — exporter target up over time",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "up series for the ha-redis-exporters job (:9130 primary, :9131 replica). Drops to 0 during the --failover drill while the stopped primary exporter is unreachable.",
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "targets": [ { "expr": "up{job=\"ha-redis-exporters\"}", "legendFormat": "{{instance}}" } ]
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Kafka app telemetry staleness (s) — app-level, NOT broker HA",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "time() - fraud_kafka_last_consumed_unixtime: existing APP-level metric (exposed by the API only when the Kafka consumer runs against a real broker — see deploy/prometheus/alerts.yml KafkaTelemetryStale). This is NOT broker HA/ISR health: per-broker and ISR metrics are unavailable (no Kafka JMX/broker exporter is provisioned in this repo) and are deliberately NOT shown. No data = Kafka consumer not running — expected in this environment.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "yellow", "value": 900 }, { "color": "red", "value": 3600 } ] }
+        },
+        "overrides": []
+      },
+      "targets": [ { "expr": "time() - fraud_kafka_last_consumed_unixtime", "legendFormat": "consumer staleness" } ]
+    },
+    {
+      "id": 13,
+      "type": "text",
+      "title": "Metrics deliberately NOT shown (honest N/A)",
+      "gridPos": { "h": 6, "w": 24, "x": 0, "y": 23 },
+      "options": {
+        "mode": "markdown",
+        "content": "**No fabricated panels.** The following HA signals have NO metrics source in this repository and are intentionally absent:\n\n* **Kafka broker availability / ISR / quorum** — no Kafka broker or JMX exporter is provisioned (app-level KafkaTelemetry panel is the only Kafka signal). Broker HA is validated by `scripts/kafka-topics.sh` assertions instead.\n* **PostgreSQL per-database stats** — postgres_exporter runs a minimal custom-query set (lag + recovery); per-DB metrics were deliberately not enabled.\n* **Backup freshness / restore validation / failover events** — file-based evidence (`backups/ha/<ts>/manifest.txt`, `SHA256SUMS`, drill logs), no Prometheus metric emitted yet; a push-based metric is a listed next step in docs/infrastructure/monitoring-and-alerting.md.\n* **Application stack metrics** — see the existing 'Fraud Platform — Operations' dashboard; this dashboard covers ONLY the isolated fraud-platform-ha environment.\n\nWith the HA environment not co-located with the platform Prometheus stack, every ha-* target is absent (No data) — the truth, never fabricated."
+      }
+    }
+  ]
+}

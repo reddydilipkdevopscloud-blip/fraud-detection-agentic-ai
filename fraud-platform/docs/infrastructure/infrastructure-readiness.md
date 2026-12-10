@@ -46,8 +46,11 @@ Record results here after running.
 ## Open items / owners
 
 1. All runtime drills (above) — operator (Docker host, e.g. WSL).
-2. postgres_exporter into docker-compose.ha.yml — platform owner (activates
-   PgHa* alerts with no further change).
-3. Backup schedule cadence + retention host — platform owner.
-4. PITR drill approval — platform owner.
-5. Production Kafka (SCP exception / EKS capacity) — AWS account owner.
+2. Runtime verification of the PostgreSQL exporters (ha_monitor role login,
+   ha_pg_* metric scrape, PgHa* alerts, HA dashboard rendering) — operator,
+   after co-locating the platform stack and HA compose on one host.
+3. Review the draft HA Grafana dashboard (loads via provisioning on next
+   Grafana start; not auto-reloaded) — platform owner.
+4. Backup schedule cadence + retention host — platform owner.
+5. PITR drill approval — platform owner.
+6. Production Kafka (SCP exception / EKS capacity) — AWS account owner.

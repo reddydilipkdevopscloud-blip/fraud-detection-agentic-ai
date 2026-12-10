@@ -2113,3 +2113,62 @@ claims runtime success that was not demonstrated.
 **Not committed/pushed** — commit + push of the 19 new + 2 edited files is
 pending explicit user authorization (this entry records the state at
 working tree; U6-RECOVERY-INVENTORY.md remains deliberately untracked).
+
+### U7.1 (2026-12-11) — HA implementation COMMITTED; PG exporters + HA Grafana dashboard draft
+
+**Commit:** the HPA implementation above was committed as
+`07d634a` `feat(infrastructure): add isolated HA architecture` (19 new +
+4 edited files — prometheus.yml, alerts.yml, REDIS_EXPORTER_AND_READ_SCALING_STATUS.md, this tracker)
+and pushed to `origin/kafka/real-broker-path` on explicit user authorization;
+remote tip verified = 07d634a (history preserved, no force-push;
+U6-RECOVERY-INVENTORY.md still excluded). Re-validated before commit:
+full suite 424 passed / 5 skipped (embedded PG 18.6.3, fp_ha_validation),
+unit suite 315 passed, ruff clean, secret-pattern scan 0 hits over all
+staged candidates.
+
+**Added after that commit (this subsection):**
+
+1. **PostgreSQL exporters in docker-compose.ha.yml** — two pinned
+   `prometheuscommunity/postgres_exporter:v0.15.0` services
+   (`ha-pg-primary-exporter` host :9132, `ha-pg-replica-exporter` :9133,
+   exporter port 9187, `--config.file=/queries/queries.yml`).
+   Least-privilege `ha_monitor` role (LOGIN + pg_monitor, no superuser/no
+   writes) created idempotently on the primary by bootstrap-replica.sh §2b
+   (CREATE ROLE + GRANT pg_monitor pattern verified on real PostgreSQL
+   18.6, 2026-12-11); credentials via env interpolation
+   (HA_PG_MONITOR_USER/PASSWORD, drill defaults) — no port 5432, no app-PG
+   touch. NEW FILE `deploy/docker/postgres-exporter-queries.yml` defines
+   the metrics consumed by alerts/dashboard: `ha_pg_replication_byte_lag`
+   (pg_wal_lsn_diff(sent_lsn, replay_lsn) per pg_stat_replication row),
+   `ha_pg_in_recovery`, `ha_pg_wal_receiver_active` — SQL EXECUTED and
+   verified against embedded PostgreSQL 18.6 (replication query parses,
+   returns per-replica rows; recovery query returns 0/1).
+2. **prometheus.yml** — added `ha-postgres-exporters` job
+   (host.docker.internal:9132/:9133). **alerts.yml** — reconciled
+   PgHaReplicationDown to `up{job="ha-postgres-exporters"} == 0` and
+   PgHaReplicationLagHigh to `ha_pg_replication_byte_lag > 10485760` (the
+   old assumed `pg_replication_lag` metric no longer appears anywhere);
+   all existing rules untouched, alert-name sets and group set unchanged.
+3. **HA Grafana dashboard DRAFT** — NEW FILE
+   `deploy/grafana/provisioning/dashboards/ha-infrastructure-dashboard.json`
+   (uid fraud-platform-ha, schemaVersion 39, follows existing dashboard
+   conventions; existing fraud-platform-dashboard.json untouched). 13
+   panels: PG primary/replica exporter up, replica in recovery (expect 1),
+   primary in recovery (expect 0), WAL lag bytes, all-HA-exporter target
+   health, Redis primary/replica exporter up (redis_up), replica master
+   link up (redis_master_link_up, labelled for first-runtime verification),
+   HA alert rules firing, Redis exporter targets over time, Kafka
+   APP-LEVEL telemetry staleness (clearly labelled NOT broker HA), and a
+   text panel listing deliberately-unshown metrics (Kafka broker/ISR — no
+   exporter; PG per-DB stats; backup/restore/failover events). Not
+   deployed/auto-reloaded; offline JSON-validated only.
+4. **Docs** — monitoring-and-alerting.md (PG exporter + dashboard sections,
+   updated alert table + coverage map), postgres-ha.md (Monitoring section
+   + verified-where table), infrastructure-readiness.md (open items
+   renumbered: exporter now runtime-verify + dashboard review items).
+
+**Validation (this subsection):** test_ha_infrastructure.py extended to 41
+tests (5 new: exporter service pinning/least-privilege/env-interpolation,
+queries-file metric definitions, bootstrap monitor-role grant, PgHa expr
+reconciliation, dashboard JSON validity/separation/allowed-metrics) — 41
+passed. Ruff + full suite re-run after all edits (results in final report).
