@@ -104,3 +104,54 @@ groups:
         annotations:
           summary: "No Kafka event consumed for >15m"
           description: "fraud_kafka_last_consumed_unixtime is stale — consumer stopped, broker unreachable, or genuinely no traffic (verify against real traffic before paging)."
+
+  # --- HA infrastructure (fraud-platform-ha compose project) ------------
+  # Same honest-telemetry contract as above: rules over series that do not
+  # exist in a given environment stay inactive, never fire, never fabricate.
+  # The ha-redis-exporters targets exist only when the isolated HA
+  # environment (deploy/docker/docker-compose.ha.yml) runs on the same
+  # host as the platform Prometheus stack.
+  - name: ha-infrastructure
+    interval: 30s
+    rules:
+      # PostgreSQL replication: exporter reachability (up series exists only
+      # while the HA environment runs — absent = inactive, honest N/A) +
+      # replication byte lag from the custom query in
+      # deploy/docker/postgres-exporter-queries.yml (ha_pg_replication_byte_lag
+      # = pg_wal_lsn_diff(sent_lsn, replay_lsn) per streaming replica).
+      - alert: PgHaReplicationDown
+        expr: up{job="ha-postgres-exporters"} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HA PostgreSQL exporter scrape target is DOWN"
+          description: "The fraud-platform-ha postgres_exporter (9132 primary / 9133 replica) cannot be scraped. With the HA environment intentionally absent there is no 'up' series at all and this rule stays inactive (honest N/A)."
+
+      - alert: PgHaReplicationLagHigh
+        expr: ha_pg_replication_byte_lag > 10485760
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HA PostgreSQL replica lag above 10 MiB for 5m"
+          description: "Streaming replica is falling behind the primary (pg_wal_lsn_diff sent vs replayed, custom query ha_pg_replication_byte_lag) — check scripts/replication-status.sh output and pg_stat_replication."
+
+      # Redis HA: exporter reachability + replica master-link health.
+      - alert: RedisHaExporterDown
+        expr: up{job="ha-redis-exporters"} == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HA Redis exporter scrape target is DOWN"
+          description: "The fraud-platform-ha exporter (9130 primary / 9131 replica) cannot be scraped. With the HA environment intentionally absent there is no 'up' series at all and this rule stays inactive (honest N/A)."
+
+      - alert: RedisHaReplicaLinkDown
+        expr: redis_master_link_up{job="ha-redis-exporters"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "HA Redis replica lost its master link"
+          description: "master_link_status is down for 2m — the replica is not syncing from the primary; run scripts/redis-ha-drill.sh Phase A for diagnosis."

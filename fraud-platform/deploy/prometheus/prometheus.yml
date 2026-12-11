@@ -38,6 +38,25 @@ scrape_configs:
     static_configs:
       - targets: ["redis-exporter:9121"]
 
+  # HA Redis exporters (fraud-platform-ha compose project, host ports
+  # 9130/9131 — deploy/docker/docker-compose.ha.yml). Same honest convention
+  # as the jobs above: when the isolated HA environment is not running on
+  # the same host as this Prometheus stack, the targets show DOWN and the
+  # truth is visible; never fabricated.
+  - job_name: ha-redis-exporters
+    static_configs:
+      - targets: ["host.docker.internal:9130", "host.docker.internal:9131"]
+
+  # HA PostgreSQL exporters (fraud-platform-ha compose project, host ports
+  # 9132 primary / 9133 replica — deploy/docker/docker-compose.ha.yml,
+  # prometheuscommunity/postgres_exporter v0.15.0 with the custom queries
+  # in deploy/docker/postgres-exporter-queries.yml). Same honest convention
+  # as the jobs above: with the HA environment absent the targets show DOWN
+  # (visible truth), never fabricated.
+  - job_name: ha-postgres-exporters
+    static_configs:
+      - targets: ["host.docker.internal:9132", "host.docker.internal:9133"]
+
   # Deliberately NOT configured (honest N/A — do not invent):
   # - PostgreSQL exporter: no postgres_exporter service exists in the stack
   #   and none is provisioned; add a target only if the operator installs and

@@ -1,0 +1,55 @@
+# Custom queries for prometheuscommunity/postgres_exporter v0.15.0
+# (mounted into ha-pg-{primary,replica}-exporter via --config.file).
+#
+# Deliberately MINIMAL and EXPLICIT: rather than relying on built-in
+# collector metric names (which vary by exporter version), these two
+# queries define the exact metric names the HA alert rules and the HA
+# Grafana dashboard consume:
+#
+#   ha_pg_replication_byte_lag  — emitted by the PRIMARY exporter only
+#                                (one series per connected streaming
+#                                replica; absent while no replica is
+#                                attached — honest absence, never zero).
+#   ha_pg_in_recovery           — 1 on a standby, 0 on a primary.
+#   ha_pg_wal_receiver_active   — 1 while the standby is receiving WAL.
+#
+# Both queries run under the least-privilege `ha_monitor` role (granted
+# pg_monitor by scripts/bootstrap-replica.sh); pg_stat_replication,
+# pg_is_in_recovery() and pg_stat_wal_receiver are all covered by
+# pg_read_all_stats (member of pg_monitor).
+#
+# SQL was executed and verified against PostgreSQL 18.6 (embedded) on
+# 2026-12-11: the replication query parses and returns one row per
+# pg_stat_replication entry (0 rows on a primary with no replica attached,
+# as expected); the recovery query returns integer 0/1 values.
+
+ha_pg_replication:
+  query: |
+    SELECT application_name, state, sync_state,
+           COALESCE(pg_wal_lsn_diff(sent_lsn, replay_lsn), 0)::bigint AS byte_lag
+      FROM pg_stat_replication
+  metrics:
+    - application_name:
+        usage: "LABEL"
+        description: "Streaming replica application name"
+    - state:
+        usage: "LABEL"
+        description: "Replication state (expected: streaming)"
+    - sync_state:
+        usage: "LABEL"
+        description: "Sync state (async/sync)"
+    - byte_lag:
+        usage: "GAUGE"
+        description: "WAL bytes between sent_lsn and replay_lsn for this replica"
+
+ha_pg_recovery:
+  query: |
+    SELECT pg_is_in_recovery()::int AS in_recovery,
+           (EXISTS (SELECT 1 FROM pg_stat_wal_receiver))::int AS wal_receiver_active
+  metrics:
+    - in_recovery:
+        usage: "GAUGE"
+        description: "1 = standby (read-only replica), 0 = primary"
+    - wal_receiver_active:
+        usage: "GAUGE"
+        description: "1 = WAL receiver process running (standby streaming from primary)"

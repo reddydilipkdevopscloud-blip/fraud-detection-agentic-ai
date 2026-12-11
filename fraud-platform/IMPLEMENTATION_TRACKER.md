@@ -1876,3 +1876,299 @@ pre-existing `workspace.fraud_detection` untouched):
 - **Untouched**: production databases (no migration executed), deploy/k8s
   protected manifests, .github workflows, fraud_agent app, DAB fragments,
   lockfiles; main not modified; PR #1 not merged.
+
+
+---
+
+## 2026-12-10 — Kafka real-broker path, alembic logging fix, consumer verification
+
+- **Verified (not redone)**: the consumer test state "4 passed / 10 failed,
+  httpx AssertionError" from the operator brief was already fixed by cb339fa
+  (TestClient/httpx2 bridge, merged via PR #1). Consumer + bridge + unit
+  suites re-run green on main b8505ef against an isolated embedded
+  PostgreSQL test database (`fraud_platform_kafka_test`).
+- **Fixed real defect — alembic silenced the app logger**
+  (`migrations/env.py`): `fileConfig()` defaulted to
+  `disable_existing_loggers=True`, permanently disabling the
+  `fraud_platform` logger in any process that ran migrations (reproduced:
+  bridge-test-then-runtime-test ordering failed `test_disabled_log_is_clean`
+  with empty capture; also latent in migrate Jobs). One-line fix +
+  comment; suite went 338→338 green on the ordering case that previously
+  failed.
+- **Phase 4 real-broker path completed (prepared, honestly not executed
+  against a broker here)**:
+  - pyproject: new optional `kafka` extra (`confluent-kafka>=2.16`) — the
+    transport error message referenced `'.[kafka]'` but the extra never
+    existed; dev extra gains the client so CI runs the new tests.
+  - `requirements-dev.txt` regenerated per the documented dry-run delta
+    process: previous 10 pins + `confluent-kafka==2.16.2` (no other
+    changes; prod lock untouched — see DEPENDENCY_AUDIT.md note 5 for
+    documented 22-package upstream drift, deliberately not relocked).
+  - `transport.py`: `flush(timeout_seconds=None)` optional override
+    (fixes latent TypeError in the live roundtrip test, which called
+    `flush(timeout=10)`; backwards compatible).
+  - NEW unit tests `TestConfluentClientConstruction` (6): config merge,
+    eager librdkafka SASL/SSL validation, manual-commit contract
+    (`enable.auto.commit=False`), publish-buffers + flush-times-out-loudly
+    (never silently drop, against the real client), idempotent close.
+  - `test_publish_without_client_raises_transport_error` made
+    environment-independent (monkeypatched sys.modules) — it previously
+    assumed confluent-kafka was absent and would fail in CI once added.
+  - `tests/integration/test_kafka_live.py` rewritten: 5 broker-gated
+    tests (roundtrip with unique groups; same-key→same-partition;
+    uncommitted-redelivered/committed-not; consumer ingest+retry+DLQ
+    with exact counters — DLQ path commits after audit per consumer.py;
+    replay fresh-identity). Self-skip without
+    `FRAUD_KAFKA_TEST_BOOTSTRAP` + client.
+  - NEW `deploy/docker-compose.kafka.yml`: apache/kafka 3.9.0 KRaft
+    single-node (localhost:29092 host / kafka:9092 compose), healthcheck,
+    dev-only override; NO cloud broker deployed (EKS t3.small
+    insufficient; MSK blocked by SCP p-367dpt1b).
+  - NEW `docs/KAFKA-LIVE-VALIDATION.md` (status matrix + runbook +
+    approval-gated deployment options) and `docs/DEPENDENCY_AUDIT.md`
+    (full declared/installed matrix + findings).
+- **Validation (main b8505ef + this change-set)**: `pytest tests -q`
+  against isolated embedded PostgreSQL: **344 passed, 6 skipped**
+  (5 kafka-live broker skips + 1 repo-root-walk skip) in 13.1s;
+  `ruff check src tests`: clean (1 B007 found and fixed).
+- **Untouched**: consumer/producer/audit/replay runtime logic, fraud API,
+  migrations 0001-0005 chain, prod lockfile, k8s manifests, CI
+  workflows, agent app, production databases.
+
+## 2026-12-10 — U6 MLOps retraining trigger (REBUILD — original U6 commits cc9a800/3db3637 destroyed by environment wipes, never pushed; rebuilt from the preserved design spec on kafka/real-broker-path @ be08cf8 in the fraud-u6-rebuild clone — see U6-RECOVERY-INVENTORY.md)
+
+- **Scope**: repository-level only. UNCOMMITTED changes for review —
+  nothing deployed, scheduled, run in Databricks, or pushed; no model
+  registered or promoted; no migrations (records reuse the existing
+  append-only `audit_events` table).
+- **NEW `src/fraud_platform/mlops/retraining.py`** (501 lines) —
+  `RetrainingTrigger`: mode-aware (scheduled / data-quality /
+  manual — each recorded distinctly per run); dataset validation
+  BEFORE training, fail-closed, for EVERY mode (manual can never
+  bypass validation or gates); the five thresholds are PARSED from
+  the authoritative `deploy/databricks/pipeline2/training_gates.py`
+  `GATES` dict (never redefined; missing/unparsable/incomplete source
+  → `GatesUnavailableError`, the trigger refuses to run at all);
+  registration called ONLY when all five gates pass; NO promotion API
+  (champion alias + endpoint updates stay manual operator steps);
+  file-based single-flight TTL lock (atomic O_EXCL acquire, stale
+  takeover after TTL with takeover provenance recorded, malformed
+  locks never stolen, ownership-guarded release so a run can never
+  release another run's lock, explicit release on success AND
+  failure); full `RetrainingRecord` per attempt (run_id, trigger,
+  timestamps, metrics, gate evaluations, validation outcome,
+  model_version, mlflow_run_id, failure reason + error class — no
+  secrets) with `to_dict()` and an injectable record sink.
+- **`src/fraud_platform/common/config.py`** — additive settings only:
+  retraining_default_mode / lock TTL / lock path / min rows / max
+  null rate / gates path (FRAUD_-prefixed, no defaults weakened).
+- **Tests (NEW)**: `tests/unit/test_retraining.py` — 28 test
+  functions / 32 pytest items incl. authoritative GATES pinned to the
+  documented table (0.60/0.60/0.60/0.70/0.80 parsed from the real
+  source), fail-closed on missing/unparsable/incomplete GATES, each of
+  the five thresholds at its boundary, manual override cannot bypass
+  validation or gates, registration blocked on any gate fail +
+  allowed on all-pass, lock acquire/contention/TTL-takeover/malformed/
+  release-after-success-and-failure/ownership, training/evaluation/
+  registration failure reporting, metadata round-trip, no-promotion
+  API scan, invalid trigger mode rejected.
+  `tests/integration/test_retraining.py` — 7 tests against real
+  PostgreSQL (migrations to head): end-to-end records persisted to
+  audit_events (completed / gates_failed / declined / rejected /
+  lock_contention / training_failed), full metadata in the audit
+  details JSONB, lock released after failure; training/registration
+  are injected callables — no MLflow, no Databricks, no actual model
+  registration.
+- **NEW `deploy/databricks/pipeline2/retraining_trigger.py`** —
+  dbutils wrapper notebook (widgets: mode/git_sha/gold_table/
+  gates_path; dataset summary computed from gold, fail-closed UNKNOWN
+  health; delegates training/registration to the existing training_gates
+  notebook; register_fn VERIFIES the version created during the run;
+  post-run defense-in-depth consistency check that a gates-failed run
+  registered NOTHING; manual promotion steps documented as
+  deliberately manual). AUTHORED, NOT DEPLOYED/NOT RUN.
+- **`deploy/databricks/orchestration/databricks.yml`** — added job
+  `pipeline2_retraining_trigger` (max_concurrent_runs: 1; paused
+  weekly QUARTZ placeholder 0 0 3 ? * MON Australia/Sydney; mode
+  parameter so scheduled + manual share one job; max_retries: 0 —
+  failed gates must not retry blind). pyyaml-validated; existing
+  pipeline1_to_2_chain + pipeline3_rag_ops intact. FRAGMENT ONLY —
+  NOT DEPLOYED.
+- **`docs/MODEL-LIFECYCLE.md`** — appended U6 section (trigger modes,
+  single-flight, records; implemented vs unit/integration/full-suite
+  tested vs configured-locally vs NOT deployed/scheduled; promotion
+  stays manual).
+- **Validation (all executed 2026-12-10 against isolated embedded
+  PostgreSQL 18.6 — migrations to head; kafka-branch clean-tree baseline
+  348 passed / 6 skipped + the 39 new U6 tests = exact match, no
+  regressions)**:
+  - `python -m pytest tests/unit/test_retraining.py -q`:
+    **32 passed** in 0.73s
+  - `python -m pytest tests/integration/test_retraining.py -q`
+    (FRAUD_DATABASE_URL=embedded PG): **7 passed** in 0.67s
+  - `python -m pytest -q` (FULL canonical suite):
+    **387 passed, 6 skipped** in 13.81s (5 kafka-live broker-gated
+    skips — no Docker broker in this environment — plus 1 repo-root
+    walk skip; both pre-existing, deliberate)
+  - `ruff check src tests`: **All checks passed** (after fixing 2 B904
+    + 1 F401 found in the new code)
+  - compile check (`compile()` over all 106 .py in src+tests —
+    compileall cannot be used: /Workspace rejects `__pycache__`
+    writes; PYTHONDONTWRITEBYTECODE=1 throughout):
+    **0 failures**
+  - 1 test bug found and fixed during validation
+    (test_concurrent_execution_rejected originally locked a different
+    file than the trigger — a TEST defect, module behavior was
+    correct).
+
+---
+
+## U7 — HPA: High Availability & Persistence Architecture (2026-12-11)
+
+**Recovery verdict:** no original HA artifacts existed anywhere reachable
+(exhaustive search 2026-12-11: all branches + `git log --all` + fsck, transfer
+ZIP, backups, /Users, /Shared, conversations — see
+docs/infrastructure/infrastructure-audit.md). The work was implemented FRESH
+in the isolated development configuration; every constraint respected
+(application PG/Redis untouched; no GKE/EKS/MSK changes; SCP p-367dpt1b and
+EKS t3.small constraints preserved).
+
+**New files (19) — all UNCOMMITTED on `kafka/real-broker-path` @ a939169:**
+- `deploy/docker/docker-compose.ha.yml` — isolated project
+  `fraud-platform-ha`: PG primary (5433; wal_level=replica,
+  max_wal_senders=10, wal_keep_size=256MB, hot_standby=on, archive_mode=on
+  -> shared ha-wal-archive volume) + read-only streaming replica (5434,
+  pg_basebackup -R bootstrapped, never publishes 5432), Redis primary
+  (6380, AOF) + replica (6381, replicaof), 3 Sentinels (26380-26382,
+  quorum 2, fraudmaster), redis_exporter v1.66.0 on 9130/9131 (GKE parity).
+- `deploy/docker/docker-compose.kafka-ha.yml` — isolated project
+  `fraud-platform-kafka-ha`: 3 combined-mode KRaft brokers (voters 1/2/3 on
+  :29093), RF=3 offsets/txn/default, min.insync.replicas=2, auto-create OFF,
+  host ports 29094-29096 (no clash with 29092 single-broker compose).
+- `scripts/bootstrap-replica.sh` — guarded pg_basebackup -R -X stream -C -S
+  ha_replica_slot; REFUSES non-empty datadir without standby.signal;
+  injection-safe idempotent replicator role (\gexec %I/%L) + grep-guarded
+  pg_hba append.
+- `scripts/replication-status.sh` — asserts pg_stat_replication=streaming,
+  pg_is_in_recovery=t, transaction_read_only=on, replay lag; optional
+  --probe end-to-end data-replication check.
+- `scripts/redis-ha-drill.sh` — Phase A replication/sentinel checks; Phase
+  B --failover: stop primary, automatic Sentinel failover <= 60s, promoted
+  node writable, old primary rejoined via REPLICAOF (swap = documented end
+  state).
+- `scripts/kafka-topics.sh` — creates the platform catalogue (pinned to
+  src/fraud_platform/kafka/topics.py, unit-tested) with RF=3/minISR=2 and
+  ASSERTS per-partition leader + ISR>=2 + quorum >= 3 voters.
+- `scripts/backup/backup-all.sh` — pg_dump -Fc + WAL archive snapshot +
+  Redis BGSAVE, SHA256SUMS generated AND verified, non-empty checks,
+  manifest (UTC + sizes), retention keep-5.
+- `scripts/restore/validate-restore.sh` — checksum verify; restore into
+  uniquely named disposable DB fraud_ha_restore_check_<ts> ONLY (double
+  prefix guard + trap EXIT cleanup); per-table row-count reconciliation;
+  disposable --rm Redis RDB load.
+- `docs/infrastructure/` — 10 documents (audit, postgres-ha, redis-ha,
+  kafka-ha, backup-and-restore, disaster-recovery, monitoring-and-alerting,
+  kubernetes-storage, capacity-and-cost-analysis, infrastructure-readiness
+  evidence tracker).
+- `tests/unit/test_ha_infrastructure.py` — 36 tests: compose structure
+  (isolation/ports/WAL settings/quorum/RF-ISR), bash -n + strict-mode on
+  all 6 scripts, safety guards, docs presence, additive monitoring config
+  (pre-existing alert/job names pinned), topic-catalogue parity.
+
+**Additively EDITED (2, nothing removed/renamed):**
+- `deploy/prometheus/prometheus.yml`: + `ha-redis-exporters` job
+  (host.docker.internal:9130/9131, honest-DOWN convention).
+- `deploy/prometheus/alerts.yml`: + group `ha-infrastructure` with
+  PgHaReplicationDown / PgHaReplicationLagHigh / RedisHaExporterDown /
+  RedisHaReplicaLinkDown (expected-but-absent PG series documented as
+  inactive-until-exporter; existing honest-telemetry header preserved).
+- `docs/REDIS_EXPORTER_AND_READ_SCALING_STATUS.md`: corrected "38 passed"
+  -> "9 passed" (the file has 9 tests; re-verified 2026-12-10 19:40Z run).
+
+**Validation (executed 2026-12-11, serverless compute 1210-200704):
+- Focused: tests/unit/test_ha_infrastructure.py — **36 passed in 1.37s**
+  (PYTHONDONTWRITEBYTECODE=1, -p no:cacheprovider).
+- Unit suite: `pytest tests/unit` — **315 passed in 6.17s** (279 pre-HPA
+  + 36 new, zero regressions).
+- FULL suite (isolated embedded PostgreSQL 18.6.3, /tmp, migrations to
+  head via conftest, FRAUD_DATABASE_URL socket URI): **424 passed /
+  5 skipped in 14.4s**. The 5 skips are all kafka-live broker-gated
+  (honest self-skip, unchanged). vs the U6 baseline 387/6: +36 new HPA
+  tests and +1 pass because the repo-scope secret/doc scan
+  (test_repo_integration.py) now RUNS in the real Git checkout and passes
+  (it also scans the new docs/infrastructure/*.md — clean).
+- `ruff check .`: **All checks passed**; `ruff format --check` on the new
+  test file: already formatted.
+- bash -n on all 6 scripts: 0 syntax errors (inside the test suite).
+
+**Runtime status (honest):** every Docker/kubectl drill is WAITING FOR
+RUNTIME — this workspace's serverless compute has no Docker daemon, no
+kubectl/gcloud/aws CLI (probed 2026-12-10; re-confirmed: pip reinstall was
+needed after a compute restart, no container runtime appeared). Exact
+operator runbooks are in docs/infrastructure/*.md and consolidated in
+infrastructure-readiness.md. Production Kafka remains BLOCKED BY EXTERNAL
+DEPENDENCY (SCP p-367dpt1b + single t3.small EKS worker). Nothing here
+claims runtime success that was not demonstrated.
+
+**Not committed/pushed** — commit + push of the 19 new + 2 edited files is
+pending explicit user authorization (this entry records the state at
+working tree; U6-RECOVERY-INVENTORY.md remains deliberately untracked).
+
+### U7.1 (2026-12-11) — HA implementation COMMITTED; PG exporters + HA Grafana dashboard draft
+
+**Commit:** the HPA implementation above was committed as
+`07d634a` `feat(infrastructure): add isolated HA architecture` (19 new +
+4 edited files — prometheus.yml, alerts.yml, REDIS_EXPORTER_AND_READ_SCALING_STATUS.md, this tracker)
+and pushed to `origin/kafka/real-broker-path` on explicit user authorization;
+remote tip verified = 07d634a (history preserved, no force-push;
+U6-RECOVERY-INVENTORY.md still excluded). Re-validated before commit:
+full suite 424 passed / 5 skipped (embedded PG 18.6.3, fp_ha_validation),
+unit suite 315 passed, ruff clean, secret-pattern scan 0 hits over all
+staged candidates.
+
+**Added after that commit (this subsection):**
+
+1. **PostgreSQL exporters in docker-compose.ha.yml** — two pinned
+   `prometheuscommunity/postgres_exporter:v0.15.0` services
+   (`ha-pg-primary-exporter` host :9132, `ha-pg-replica-exporter` :9133,
+   exporter port 9187, `--config.file=/queries/queries.yml`).
+   Least-privilege `ha_monitor` role (LOGIN + pg_monitor, no superuser/no
+   writes) created idempotently on the primary by bootstrap-replica.sh §2b
+   (CREATE ROLE + GRANT pg_monitor pattern verified on real PostgreSQL
+   18.6, 2026-12-11); credentials via env interpolation
+   (HA_PG_MONITOR_USER/PASSWORD, drill defaults) — no port 5432, no app-PG
+   touch. NEW FILE `deploy/docker/postgres-exporter-queries.yml` defines
+   the metrics consumed by alerts/dashboard: `ha_pg_replication_byte_lag`
+   (pg_wal_lsn_diff(sent_lsn, replay_lsn) per pg_stat_replication row),
+   `ha_pg_in_recovery`, `ha_pg_wal_receiver_active` — SQL EXECUTED and
+   verified against embedded PostgreSQL 18.6 (replication query parses,
+   returns per-replica rows; recovery query returns 0/1).
+2. **prometheus.yml** — added `ha-postgres-exporters` job
+   (host.docker.internal:9132/:9133). **alerts.yml** — reconciled
+   PgHaReplicationDown to `up{job="ha-postgres-exporters"} == 0` and
+   PgHaReplicationLagHigh to `ha_pg_replication_byte_lag > 10485760` (the
+   old assumed `pg_replication_lag` metric no longer appears anywhere);
+   all existing rules untouched, alert-name sets and group set unchanged.
+3. **HA Grafana dashboard DRAFT** — NEW FILE
+   `deploy/grafana/provisioning/dashboards/ha-infrastructure-dashboard.json`
+   (uid fraud-platform-ha, schemaVersion 39, follows existing dashboard
+   conventions; existing fraud-platform-dashboard.json untouched). 13
+   panels: PG primary/replica exporter up, replica in recovery (expect 1),
+   primary in recovery (expect 0), WAL lag bytes, all-HA-exporter target
+   health, Redis primary/replica exporter up (redis_up), replica master
+   link up (redis_master_link_up, labelled for first-runtime verification),
+   HA alert rules firing, Redis exporter targets over time, Kafka
+   APP-LEVEL telemetry staleness (clearly labelled NOT broker HA), and a
+   text panel listing deliberately-unshown metrics (Kafka broker/ISR — no
+   exporter; PG per-DB stats; backup/restore/failover events). Not
+   deployed/auto-reloaded; offline JSON-validated only.
+4. **Docs** — monitoring-and-alerting.md (PG exporter + dashboard sections,
+   updated alert table + coverage map), postgres-ha.md (Monitoring section
+   + verified-where table), infrastructure-readiness.md (open items
+   renumbered: exporter now runtime-verify + dashboard review items).
+
+**Validation (this subsection):** test_ha_infrastructure.py extended to 41
+tests (5 new: exporter service pinning/least-privilege/env-interpolation,
+queries-file metric definitions, bootstrap monitor-role grant, PgHa expr
+reconciliation, dashboard JSON validity/separation/allowed-metrics) — 41
+passed. Ruff + full suite re-run after all edits (results in final report).

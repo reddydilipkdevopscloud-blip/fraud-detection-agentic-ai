@@ -86,6 +86,35 @@ resources:
           timeout_seconds: 1800
           max_retries: 1
 
+    # U6: standalone retraining-trigger job. `mode` is a parameter, so
+    # ONE job serves scheduled (cron) and manual (Run Now) runs - the
+    # trigger module records which mode fired in every run record.
+    # max_concurrent_runs: 1 plus the file lock make overlap impossible
+    # twice over (defense in depth). The schedule is a weekly
+    # placeholder, PAUSED - going live is an explicit operator decision.
+    pipeline2_retraining_trigger:
+      name: fraud-pipeline2-retraining-trigger
+      max_concurrent_runs: 1
+      schedule:                       # weekly Mon 03:00 Sydney - TODO-PROD
+        quartz_cron_expression: "0 0 3 ? * MON"
+        timezone_id: Australia/Sydney
+        pause_status: PAUSED
+      email_notifications:
+        on_failure:
+          - fraud-platform-ops@example.com   # TODO-PROD
+      tasks:
+        - task_key: retraining_trigger
+          # Mode-aware decide/validate/single-flight lock, then runs the
+          # gated training notebook. A FAILED gate registers nothing;
+          # champion promotion stays manual (docs/MODEL-LIFECYCLE.md).
+          notebook_task:
+            notebook_path: /Repos/fraud-platform/pipeline2/retraining_trigger   # TODO-PROD
+            base_parameters:
+              mode: data-quality
+              git_sha: TODO-PROD
+          timeout_seconds: 7200
+          max_retries: 0             # failed gates must NOT retry blind
+
 # Operator procedure (prod):
 # 1. Import the U1–U4 notebooks + this fragment into the prod bundle.
 # 2. Resolve every TODO-PROD (paths, warehouse, email, existing-job

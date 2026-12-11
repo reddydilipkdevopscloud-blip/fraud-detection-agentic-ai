@@ -190,13 +190,18 @@ class ConfluentKafkaTransport:
             except BufferError:
                 producer.poll(0.5)  # local queue full — drain callbacks
 
-    def flush(self) -> None:
+    def flush(self, timeout_seconds: float | None = None) -> None:
         """Block until buffered messages are delivered; raise
         TransportError on timeout or delivery failure (never silently
-        drop — the caller keeps its cursor un-advanced)."""
+        drop — the caller keeps its cursor un-advanced).
+        timeout_seconds optionally overrides the constructor delivery
+        timeout (bounded live-broker roundtrips use a shorter one)."""
         if self._producer is None:
             return
-        remaining = self._producer.flush(self._delivery_timeout_seconds)
+        effective = (
+            self._delivery_timeout_seconds if timeout_seconds is None else timeout_seconds
+        )
+        remaining = self._producer.flush(effective)
         with self._lock:
             errors = list(self._delivery_errors)
             self._delivery_errors.clear()
