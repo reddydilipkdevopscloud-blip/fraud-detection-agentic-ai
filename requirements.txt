@@ -9,23 +9,36 @@
 #
 # Constraint notes (do not relax):
 # - mcp capped <2.0: mcp 2.x changed the FastMCP API used by mcp_server.py.
-# - langgraph-prebuilt pinned at 1.0.8: >=1.0.9 imports ExecutionInfo from
-#   langgraph.runtime (needs langgraph>=1.1) and breaks ToolNode imports
-#   under langgraph 1.0.x.
+# - langgraph-prebuilt pinned at 1.1.3: pairs with langgraph 1.2.x
+#   (langgraph 1.2.25 caps prebuilt <1.2.0,>=1.1.3). Prebuilt 1.0.8 was
+#   pinned for the old langgraph 1.0.10 stack — see the 2026-12-11
+#   security note below.
+# - langchain pinned at 1.3.9 (was 1.2.10): langchain 1.2.x caps
+#   langgraph<1.1.0, which forces the orjson-carrying langgraph-sdk 0.3.x;
+#   1.3.9 is the minimal release allowing langgraph 1.2.x (cap <1.3.0) and
+#   is the PYSEC-2026-2192 patched release (advisory affects all < 1.3.9).
 # - `from databricks_langchain import ChatDatabricks` is the validated
 #   import path (do NOT switch to langchain-databricks — 0.1.2 is frozen
 #   at langchain-core<0.4 and conflicts with langgraph-checkpoint>=4.3).
+#
+# 2026-12-11 security update: the langgraph stack was unified to the
+# orjson-free line — no patched orjson release exists (PYSEC-2026-4403/
+# -4404/-4405/-4406; upstream replaced orjson with meteorjson) and every
+# langchain < 1.3.9 is affected by PYSEC-2026-2192. Bumps:
+# langgraph 1.2.25, langgraph-prebuilt 1.1.3, langgraph-checkpoint-postgres
+# 3.3.0, langchain 1.3.9 (+ transitives langgraph-sdk 0.4.16, langsmith
+# 0.16.12, meteorjson 3.13.0). Lock regenerated: requirements-lock.txt.
 #
 # Direct pins:
 databricks-sdk==0.171.0
 psycopg[binary,pool]==3.3.9
 psycopg-pool==3.3.3
-langgraph==1.0.10
-langgraph-prebuilt==1.0.8
+langgraph==1.2.25
+langgraph-prebuilt==1.1.3
 langgraph-checkpoint==4.3.2
-langgraph-checkpoint-postgres==3.2.1
+langgraph-checkpoint-postgres==3.3.0
 databricks-langchain==0.23.0
-langchain==1.2.10
+langchain==1.3.9
 langchain-core==1.8.5
 langchain-community==0.4.1
 langchain-mcp-adapters==0.3.2
