@@ -3,6 +3,20 @@
 # direct pins against the workspace package mirror: 161 distributions,
 # return code 0, no conflicts, all direct pins exact.
 #
+# Regenerated 2026-12-11 (security): orjson 3.13.0 removed — every orjson
+# release is affected by PYSEC-2026-4403/-4404/-4405/-4406 and upstream has
+# no patched orjson release; upstream langsmith/langgraph-sdk/
+# langgraph-checkpoint-postgres replaced orjson with meteorjson. Direct
+# pins changed in requirements.txt (langgraph 1.2.25, langgraph-prebuilt
+# 1.1.3, langgraph-checkpoint-postgres 3.3.0, langchain 1.3.9 — the old
+# langchain 1.2.x/langgraph 1.0.x caps forced the orjson-carrying
+# langgraph-sdk 0.3.x). Resolution re-run with every other distribution
+# constrained to the 2026-12-02 pins; still 161 distributions, zero
+# conflicts, all direct pins exact. Diff: 6 upgrades, orjson removed,
+# meteorjson==3.13.0 added. langchain 1.3.9 is also the PYSEC-2026-2192
+# patched release (advisory affects all langchain < 1.3.9 — the old
+# 1.2.10 pin was latently vulnerable as well).
+#
 # Regenerate with:
 #   pip install --dry-run --ignore-installed --report lock.json \
 #       -r requirements.txt
@@ -76,25 +90,26 @@ jsonpointer==3.12
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
 kiwisolver==1.5.1
-langchain==1.2.10
+langchain==1.3.9
 langchain-classic==1.1.0
 langchain-community==0.4.1
 langchain-core==1.8.5
 langchain-mcp-adapters==0.3.2
 langchain-protocol==0.0.22
 langchain-text-splitters==1.2.0
-langgraph==1.0.10
+langgraph==1.2.25
 langgraph-checkpoint==4.3.2
-langgraph-checkpoint-postgres==3.2.1
-langgraph-prebuilt==1.0.8
-langgraph-sdk==0.3.15
-langsmith==0.16.4
+langgraph-checkpoint-postgres==3.3.0
+langgraph-prebuilt==1.1.3
+langgraph-sdk==0.4.16
+langsmith==0.16.12
 lazy-importer==0.1.0
 mako==1.4.3
 markupsafe==3.0.4
 marshmallow==3.26.2
 matplotlib==3.11.2
 mcp==1.30.0
+meteorjson==3.13.0
 mlflow==3.18.0
 mlflow-skinny==3.18.0
 mlflow-tracing==3.18.0
@@ -109,7 +124,6 @@ opentelemetry-api==1.45.3
 opentelemetry-proto==1.45.3
 opentelemetry-sdk==1.45.3
 opentelemetry-semantic-conventions==0.66b3
-orjson==3.13.0
 ormsgpack==1.13.1
 packaging==26.4
 pandas==3.1.2
