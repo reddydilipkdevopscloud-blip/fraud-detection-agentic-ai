@@ -22,9 +22,9 @@ alert in the `fraud-platform-sli` group — uniqueness unit-tested):
 
 | Alert | Expression | Metric source |
 | --- | --- | --- |
-| `PgHaReplicationDown` | `up{job="ha-postgres-exporters"} == 0` (10m) | built-in scrape `up` — fires only while a target exists but fails; absent (inactive) when the HA environment is not deployed |
+| `PgHaReplicationDown` | `up{job="ha-postgres-exporters"} == 0` (10m) | built-in scrape `up` — TOPOLOGY NOTE: a configured-but-unreachable static target yields up==0, so this alert fires while the platform Prometheus runs WITHOUT the HA environment co-located (the default split topology); expected behaviour, silence/scope when running the stacks separately |
 | `PgHaReplicationLagHigh` | `ha_pg_replication_byte_lag > 10485760` (5m) | custom query (below) = `pg_wal_lsn_diff(sent_lsn, replay_lsn)` per streaming replica — SQL executed and verified on real PostgreSQL 18.6 |
-| `RedisHaExporterDown` | `up{job="ha-redis-exporters"} == 0` (10m) | built-in scrape `up` |
+| `RedisHaExporterDown` | `up{job="ha-redis-exporters"} == 0` (10m) | built-in scrape `up` — same topology note as PgHaReplicationDown |
 | `RedisHaReplicaLinkDown` | `redis_master_link_up{job="ha-redis-exporters"} == 0` (2m) | oliver006/redis_exporter v1.66.0 gauge of INFO `master_link_status` — verify the series at first runtime (labelled accordingly in the dashboard) |
 
 ### PostgreSQL exporters (added 2026-12-11)
@@ -90,3 +90,82 @@ Panels (all Prometheus datasource, convention of the existing dashboard):
    provisioning on next Grafana start; NOT auto-reloaded by this work).
 3. Platform owner: decide on backup-freshness/restore/failover metrics
    emission (push gateway vs. file-based check job).
+
+---
+
+# U7.2 (2026-12-11) — Platform Grafana observability layer (four dashboards)
+
+**Status:** IMPLEMENTED and statically validated (JSON/YAML/compose
+structure unit-tested; instrumentation behavior unit-tested with fakes).
+Runtime rendering in a live Grafana/Prometheus stack remains WAITING FOR
+RUNTIME — no container runtime on the authoring compute (same honest
+contract as the HA section above).
+
+## Dashboards (deploy/grafana/provisioning/dashboards/)
+
+| File | uid | Panels | Scope |
+| --- | --- | --- | --- |
+| fraud-platform-dashboard.json | fraud-platform-ops | 14 preserved + 9 new = 23 | Live ops: API availability, PG/worker exporter up, firing alerts (count + by name), host CPU/memory (node_exporter), HTTP p99, overall platform min(up) |
+| redis-celery-dashboard.json | fraud-platform-redis-celery | 21 | App Redis plane (exporter now a REAL service), HA Redis plane (:9130/:9131, labelled), Celery tasks/workers (worker :9808 endpoint) |
+| kafka-streaming-dashboard.json | fraud-platform-kafka | 17 | App-level client metrics (fraud-workers job) + broker-level (kafka-exporter job), clearly labelled planes |
+| langgraph-agent-dashboard.json | fraud-platform-agent-observability | 17 | Agent executions, node durations, tool invocations, LLM requests/latency/tokens, RAG retrievals, review resumes, workflow outcomes |
+| ha-infrastructure-dashboard.json | fraud-platform-ha | 13 | UNCHANGED (separate HA plane, deliberately not merged) |
+
+The pre-existing 14 ops panels and their queries are untouched (regression-
+tested); only panel 12's stale "N/A — no exporter service" title was
+updated because the redis-exporter service now exists.
+
+## Instrumentation (src/fraud_platform/observability/)
+
+* **agent_metrics.py** (`fraud_agent_*` on AGENT_REGISTRY) — wired into
+  `investigation/graph.py` (all 6 nodes via `observe_node`; human_approval
+  timed=False), `reasoning.py` (LLM ok/degraded/invoke_failed + token
+  counts via langchain usage_metadata + retries), `nodes.py` (RAG
+  success/empty/error/skipped), `service.py` (executions started/reported/
+  failed, workflow duration, outcomes at all 7 resume return sites, review
+  resumes by decision).
+* **celery_metrics.py** (`fraud_celery_*` on CELERY_REGISTRY) — task
+  prerun/postrun signals (bounded status enum started|succeeded|failed|
+  retried), worker_ready, heartbeat via celery's `heartbeat_sent` signal
+  (there is no `worker_heartbeat` attribute in celery 5.x — verified
+  against celery 5.7.0 source), inspect-based workers reachable/online/
+  reserved gauges (30s loop, starts only inside a real worker).
+* **worker_metrics.py** — read-only GET /metrics on :9808, started by the
+  celery worker_init signal; multiprocess mode when
+  PROMETHEUS_MULTIPROC_DIR is set (MultiProcessCollector — the correct
+  prometheus_client name; the dir is created before children fork), else
+  the three in-process registries (celery + kafka + agent).
+
+## Exporters and scrape jobs (all additive)
+
+* **deploy/docker-compose.yml**: `redis-exporter` (oliver006 v1.66.0,
+  redis://redis:6379), `postgres-exporter` (prometheuscommunity v0.15.0,
+  least-privilege `fraud_monitor` role — LOGIN + pg_monitor ONLY — created
+  idempotently on fresh volumes by
+  `deploy/docker/postgres-monitor-init.sh`, manual one-time command for
+  existing volumes documented in its header), `node-exporter` (v1.8.2,
+  host /proc and /sys read-only). All service-internal — NO host ports, so
+  nothing can clash with the HA environment's 9130-9133.
+* **deploy/docker/docker-compose.kafka-ha.yml**: additive
+  `kafka-ha-exporter` sidecar (danielqsj v1.57.0, host :9308, connects
+  over the brokers' inter-broker PLAINTEXT :9092 listener — NOT the
+  controller port). Broker cluster config untouched.
+* **deploy/prometheus/prometheus.yml**: new jobs `postgres-exporters`
+  (postgres-exporter:9187), `node-exporters` (node-exporter:9100),
+  `fraud-workers` (worker:9808 — the previously-unserved fraud_kafka_*
+  client registry plus all fraud_celery_* task telemetry),
+  `kafka-exporter` (host.docker.internal:9308). All pre-existing jobs
+  unchanged; the stale "deliberately NOT configured" notes that are now
+  false were removed.
+
+## Honest N/A (stated on the dashboards, never faked)
+
+* **Redis Sentinel quorum** — oliver006 redis_exporter exposes no sentinel
+  metrics; Sentinel itself is not instrumented (noted on the dashboard).
+* **Kafka JMX / KRaft controller-quorum internals / broker JVM and
+  request latency** — kafka-exporter exposes cluster metadata, partitions,
+  ISR, consumer offsets/lag only; the JMX exporter is deliberately not
+  configured (the one remaining honest N/A in prometheus.yml).
+* **OpenTelemetry tracing** — not configured; cross-component correlation
+  is the structured log_event `event_id` trail (stated on the agent
+  dashboard).

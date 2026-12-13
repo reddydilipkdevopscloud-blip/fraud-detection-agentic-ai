@@ -32,6 +32,7 @@ die() { echo "[redis-ha-drill] FAIL: $*" >&2; exit 1; }
 
 # redis-cli addressed by CONTAINER name (no host networking, no extra
 # containers): rcp <service> <redis-cli args...>
+dc() { docker compose -f "$COMPOSE_FILE" "$@"; }
 rcp() { docker compose -f "$COMPOSE_FILE" exec -T "$1" redis-cli "${@:2}"; }
 # sentinel queries via sentinel-1 (inside the compose network, port 26379)
 sc()  { docker compose -f "$COMPOSE_FILE" exec -T redis-ha-sentinel-1 redis-cli -p 26379 "$@"; }

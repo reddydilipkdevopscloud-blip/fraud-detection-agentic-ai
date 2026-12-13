@@ -9,7 +9,7 @@ Docker host. No production Kafka exists (see blockers).
 | Configuration | File | Purpose |
 | --- | --- | --- |
 | Single-broker dev | `deploy/docker-compose.kafka.yml` (RF=1, minISR=1, host 29092) | quick local live-test broker; UNTOUCHED |
-| **Three-broker dev HA (new)** | `deploy/docker/docker-compose.kafka-ha.yml` | the HPA validation cluster — 3 combined-mode KRaft brokers, quorum `1@kafka-ha-broker-1:29093,2@...,3@...`, `default/offsets/txn RF=3`, `min.insync.replicas=2`, `auto-create topics OFF`, host ports 29094-29096 |
+| **Three-broker dev HA (new)** | `deploy/docker/docker-compose.kafka-ha.yml` | the HPA validation cluster — 3 combined-mode KRaft brokers, quorum `1@kafka-ha-broker-1:29093,2@...,3@...`, SHARED `KAFKA_CLUSTER_ID` (fixed — without it each container formats storage with a random, different cluster id and the quorum can never form), `default/offsets/txn RF=3`, `min.insync.replicas=2`, `auto-create topics OFF`, host ports 29094-29096 |
 | Production broker | none exists | BLOCKED — AWS MSK discovery denied by Organizations SCP `p-367dpt1b`; EKS `fraud-platform-sydney` has a single t3.small worker (insufficient). Unchanged, documented, do not bypass. |
 
 ## HA contract
@@ -19,6 +19,16 @@ Docker host. No production Kafka exists (see blockers).
 * **Durability:** every platform topic RF=3, `min.insync.replicas=2` —
   `acks=all` produces survive one broker loss; producing with one broker
   down still succeeds (2 ISR).
+  **Producer acks note (audit 2026-12-11):** the application producer
+  (`src/fraud_platform/kafka/transport.py`, `_client_config()`) sets only
+  `bootstrap.servers` + security options, so librdkafka's DEFAULT `acks=1`
+  applies. The topic-side RF=3/minISR=2 contract is real, but full
+  durability (survive one broker loss) requires the producer to send with
+  `acks=all` — set `"acks": "all"` via the client-config JSON
+  (`kafka_security_config_file` maps 1:1 to confluent-kafka client
+  options) when pointing the app at the HA cluster, or default it in code
+  in a separate app change. Audit finding recorded; no app behavior changed
+  here.
 * **Topics:** auto-create disabled; `scripts/kafka-topics.sh` creates the
   platform catalogue verbatim from `src/fraud_platform/kafka/topics.py`
   (6 topics, 6/6/6/6/6/3 partitions) with RF=3 + minISR=2, then ASSERTS per
@@ -45,6 +55,6 @@ with ISR == 2 and the app live-suite passes against `localhost:29094`.
 
 | Claim | Evidence |
 | --- | --- |
-| 3 brokers, quorum 3, RF=3, minISR=2, no port clash with 29092, topic catalogue parity | UNIT_TEST (test_ha_infrastructure.py, passing) |
+| 3 brokers, quorum 3, RF=3, minISR=2, no port clash with 29092, topic catalogue parity, shared KAFKA_CLUSTER_ID | UNIT_TEST (test_ha_infrastructure.py, passing) |
 | broker registration, quorum health, topic creation, ISR | WAITING FOR RUNTIME (runbook) |
 | production broker | BLOCKED BY EXTERNAL DEPENDENCY (SCP + EKS capacity; owner: AWS account owner) |

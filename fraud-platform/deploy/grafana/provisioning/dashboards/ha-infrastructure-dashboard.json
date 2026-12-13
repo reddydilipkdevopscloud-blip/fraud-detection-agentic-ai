@@ -6,7 +6,7 @@
   "refresh": "30s",
   "time": { "from": "now-6h", "to": "now" },
   "templating": { "list": [] },
-  "description": "DRAFT for review — offline JSON-validated only; NOT runtime-verified against a live Grafana/Prometheus (no Docker in the authoring workspace). Covers the ISOLATED fraud-platform-ha environment (deploy/docker/docker-compose.ha.yml). Honest-absence convention: with the HA environment not running, the ha-* scrape targets are absent and every ha-* panel shows 'No data' — that is the truth, not an outage.",
+  "description": "DRAFT for review — offline JSON-validated only; NOT runtime-verified against a live Grafana/Prometheus (no Docker in the authoring workspace). Covers the ISOLATED fraud-platform-ha environment (deploy/docker/docker-compose.ha.yml). Scrape-target honesty: while the platform Prometheus runs without the HA environment co-located (the default split topology), every ha-* target shows up = 0 (DOWN) — that is the truth, not an outage; panels show No data only if the platform Prometheus itself is down.",
   "panels": [
     {
       "id": 1,
@@ -14,7 +14,7 @@
       "title": "HA PostgreSQL — primary exporter up",
       "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
       "datasource": { "type": "prometheus", "uid": null },
-      "description": "Scrape health of the HA primary's postgres_exporter (host.docker.internal:9132). 1 = up. Absent (No data) = the HA environment is not running on this host.",
+      "description": "Scrape health of the HA primary's postgres_exporter (host.docker.internal:9132). 1 = up. 0 = target configured but unreachable (e.g. HA environment not running on this host — expected in the default split topology). No data only if the platform Prometheus itself is down.",
       "fieldConfig": {
         "defaults": {
           "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
@@ -29,7 +29,7 @@
       "title": "HA PostgreSQL — replica exporter up",
       "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
       "datasource": { "type": "prometheus", "uid": null },
-      "description": "Scrape health of the HA replica's postgres_exporter (host.docker.internal:9133). 1 = up.",
+      "description": "Scrape health of the HA replica's postgres_exporter (host.docker.internal:9133). 1 = up. 0 = configured but unreachable; No data only if the platform Prometheus itself is down.",
       "fieldConfig": {
         "defaults": {
           "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
@@ -87,7 +87,7 @@
       "title": "HA exporters — scrape target health (all)",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
       "datasource": { "type": "prometheus", "uid": null },
-      "description": "up series for both HA scrape jobs (ha-postgres-exporters :9132/:9133, ha-redis-exporters :9130/:9131). Targets show 1 while scraped, 0 while a target exists but fails, absent while the HA environment is not running (honest absence).",
+      "description": "up series for both HA scrape jobs (ha-postgres-exporters :9132/:9133, ha-redis-exporters :9130/:9131). 1 while scraped, 0 while a target is configured but unreachable (e.g. the HA environment not running — expected in the default split topology), absent only while the platform Prometheus itself is down.",
       "fieldConfig": { "defaults": {}, "overrides": [] },
       "targets": [ { "expr": "up{job=~\"ha-postgres-exporters|ha-redis-exporters\"}", "legendFormat": "{{instance}}" } ]
     },
@@ -97,7 +97,7 @@
       "title": "HA Redis — primary exporter up",
       "gridPos": { "h": 4, "w": 6, "x": 0, "y": 12 },
       "datasource": { "type": "prometheus", "uid": null },
-      "description": "Scrape health of the HA Redis primary exporter (redis_up convention, host.docker.internal:9130).",
+      "description": "Scrape health of the HA Redis primary exporter (redis_up convention, host.docker.internal:9130). 1 = up; 0 = configured but unreachable.",
       "fieldConfig": {
         "defaults": {
           "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }
@@ -112,7 +112,7 @@
       "title": "HA Redis — replica exporter up",
       "gridPos": { "h": 4, "w": 6, "x": 6, "y": 12 },
       "datasource": { "type": "prometheus", "uid": null },
-      "description": "Scrape health of the HA Redis replica exporter (host.docker.internal:9131).",
+      "description": "Scrape health of the HA Redis replica exporter (host.docker.internal:9131). 1 = up; 0 = configured but unreachable.",
       "fieldConfig": {
         "defaults": {
           "thresholds": { "mode": "absolute", "steps": [ { "color": "red", "value": null }, { "color": "green", "value": 1 } ] }

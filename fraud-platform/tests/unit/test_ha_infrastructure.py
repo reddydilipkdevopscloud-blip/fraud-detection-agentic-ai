@@ -216,7 +216,9 @@ def test_kafka_ha_compose_three_brokers_quorum_rf_isr() -> None:
 
 
 def test_kafka_ha_compose_ports_do_not_clash_with_single_broker() -> None:
-    """29092 belongs to the existing single-broker compose — HA uses 29094-29096."""
+    """29092 belongs to the existing single-broker compose — HA uses 29094-29096
+    plus the U7.2 kafka-ha-exporter sidecar on 9308 (not in the single-broker
+    compose, so no clash)."""
     data = _load(COMPOSE_KAFKA_HA)
     host_ports = set()
     for service, spec in data["services"].items():
@@ -224,7 +226,7 @@ def test_kafka_ha_compose_ports_do_not_clash_with_single_broker() -> None:
             host_port = str(binding).split(":")[0]
             assert host_port != "29092", f"{service} would clash with the single-broker compose"
             host_ports.add(host_port)
-    assert host_ports == {"29094", "29095", "29096"}
+    assert host_ports == {"29094", "29095", "29096", "9308"}
 
 
 # --- scripts: syntax + safety guards --------------------------------------
@@ -378,6 +380,47 @@ ALLOWED_DASHBOARD_METRICS = {
     "fraud_kafka_last_consumed_unixtime",
     "time",
 }
+
+
+def test_redis_drill_defines_dc_helper() -> None:
+    """Regression (audit 2026-12-11): redis-ha-drill.sh calls `dc stop` /
+    `dc start` in the --failover phase — the helper MUST be defined, or
+    Phase B dies with 'dc: command not found'."""
+    text = SCRIPTS["redis-ha-drill"].read_text()
+    assert "dc() { docker compose -f" in text
+    assert text.count("dc() {") == 1
+
+
+def test_kafka_ha_shares_one_fixed_cluster_id() -> None:
+    """Regression (audit 2026-12-11): without a shared KAFKA_CLUSTER_ID the
+    apache/kafka image formats each broker's storage with a DIFFERENT
+    random cluster id — the 3-node KRaft quorum can never form."""
+    import re
+
+    data = _load(COMPOSE_KAFKA_HA)
+    anchor_env = data["x-kafka-ha-common"]["environment"]
+    cluster_id = anchor_env["KAFKA_CLUSTER_ID"]
+    # 22-char base64url UUID (same shape as Kafka's canonical example)
+    assert re.fullmatch(r"[A-Za-z0-9_-]{22}", cluster_id), cluster_id
+    for svc in ("kafka-ha-broker-1", "kafka-ha-broker-2", "kafka-ha-broker-3"):
+        env = data["services"][svc]["environment"]
+        assert env["KAFKA_CLUSTER_ID"] == cluster_id, f"{svc} diverges from the shared cluster id"
+
+
+def test_ha_alert_descriptions_are_topology_honest() -> None:
+    """Regression (audit 2026-12-11): a configured-but-unreachable static
+    scrape target yields up==0 (not an absent series), so the exporter-down
+    HA alerts DO fire while the platform Prometheus runs without the HA
+    environment co-located. Descriptions must say so — the old 'stays
+    inactive / no up series' claim was wrong."""
+    data = _load(ALERTS_YML)
+    rules = {r["alert"]: r for g in data["groups"] for r in g["rules"]}
+    for alert in ("PgHaReplicationDown", "RedisHaExporterDown"):
+        description = rules[alert]["annotations"]["description"]
+        assert "co-located" in description, (
+            f"{alert} description must explain the split-topology firing"
+        )
+        assert "stays inactive" not in description
 
 
 def test_ha_grafana_dashboard_valid_and_separate() -> None:
