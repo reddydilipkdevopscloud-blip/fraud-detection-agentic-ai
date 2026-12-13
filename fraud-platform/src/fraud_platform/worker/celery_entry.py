@@ -25,10 +25,16 @@ Tasks:
 from __future__ import annotations
 
 from ..common.config import get_settings
+from ..observability.celery_metrics import setup_celery_metrics
 from .celery_app import create_celery_app
 
 settings = get_settings()
 app = create_celery_app(settings)
+
+# U7.2: task/worker Prometheus telemetry (fraud_celery_*). Import-safe
+# without a broker; the metrics HTTP server and inspect loop start
+# ONLY inside a real worker process (worker_init signal).
+setup_celery_metrics(app)
 
 _engine = None
 _session_factory = None

@@ -176,7 +176,8 @@
     {
       "id": 12,
       "type": "stat",
-      "title": "Redis exporter targets up (N/A — no exporter service in the dev compose stack)",
+      "title": "Redis exporter up (app instance)",
+      "description": "up{job=redis-exporters} — the app-stack redis_exporter service (redis-exporter:9121, added U7.2). 1 = up; 0 = exporter or the app Redis unreachable.",
       "gridPos": { "h": 7, "w": 12, "x": 0, "y": 36 },
       "datasource": { "type": "prometheus", "uid": null },
       "targets": [
@@ -211,6 +212,110 @@
           "legendFormat": "minutes since last consumed event"
         }
       ]
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "API availability",
+      "gridPos": { "h": 4, "w": 6, "x": 0, "y": 50 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "up{job=fraud-api} (api:8000). 1 = up; 0 = unreachable (down, or the metrics scraper key was rejected).",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [
+        { "color": "red", "value": null },
+        { "color": "green", "value": 1 }
+      ] } }, "overrides": [] },
+      "targets": [ { "expr": "up{job=\"fraud-api\"}", "legendFormat": "api" } ]
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "PostgreSQL exporter up",
+      "gridPos": { "h": 4, "w": 6, "x": 6, "y": 50 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "up{job=postgres-exporters} — the app-stack postgres_exporter (postgres-exporter:9187, least-privilege pg_monitor role, added U7.2). 0 = exporter or database unreachable. The ISOLATED HA PG pair (9132/9133) is a separate plane, on the HA dashboard only.",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [
+        { "color": "red", "value": null },
+        { "color": "green", "value": 1 }
+      ] } }, "overrides": [] },
+      "targets": [ { "expr": "up{job=\"postgres-exporters\"}", "legendFormat": "postgres exporter" } ]
+    },
+    {
+      "id": 17,
+      "type": "stat",
+      "title": "Worker metrics endpoint up",
+      "gridPos": { "h": 4, "w": 6, "x": 12, "y": 50 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "up{job=fraud-workers} (worker:9808, added U7.2) — the source of worker task telemetry (fraud_celery_*) and the live Kafka client metrics. 0 = worker process down (its Celery healthcheck fires too).",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [
+        { "color": "red", "value": null },
+        { "color": "green", "value": 1 }
+      ] } }, "overrides": [] },
+      "targets": [ { "expr": "up{job=\"fraud-workers\"}", "legendFormat": "worker" } ]
+    },
+    {
+      "id": 18,
+      "type": "stat",
+      "title": "Firing alerts (count)",
+      "gridPos": { "h": 4, "w": 6, "x": 18, "y": 50 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "count(ALERTS{alertstate=firing}) — Prometheus rule alerts from deploy/prometheus/alerts.yml. 0 = healthy; Grafana-managed alerting lives in deploy/grafana/provisioning/alerting and is NOT counted here (honest scope note).",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [
+        { "color": "green", "value": null },
+        { "color": "yellow", "value": 1 },
+        { "color": "red", "value": 3 }
+      ] } }, "overrides": [] },
+      "targets": [ { "expr": "count(ALERTS{alertstate=\"firing\"})", "legendFormat": "firing" } ]
+    },
+    {
+      "id": 19,
+      "type": "stat",
+      "title": "Overall platform health",
+      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 54 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "min(up) over the five core scrape jobs of THIS stack (fraud-api, fraud-workers, redis-exporters, postgres-exporters, node-exporters). 1 = every core target up; 0 = at least one down. HA-environment targets are deliberately excluded (separate plane).",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [
+        { "color": "red", "value": null },
+        { "color": "green", "value": 1 }
+      ] } }, "overrides": [] },
+      "targets": [ { "expr": "min(up{job=~\"fraud-api|fraud-workers|redis-exporters|postgres-exporters|node-exporters\"})", "legendFormat": "platform" } ]
+    },
+    {
+      "id": 20,
+      "type": "timeseries",
+      "title": "Host CPU utilization (per instance)",
+      "gridPos": { "h": 7, "w": 9, "x": 6, "y": 54 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "node_exporter (job node-exporters, added U7.2): 100 × (1 − avg rate(node_cpu_seconds_total{mode=idle})). Percent per instance of the HOST the stack runs on (host /proc mounted read-only).",
+      "fieldConfig": { "defaults": { "unit": "percent", "max": 100 }, "overrides": [] },
+      "targets": [ { "expr": "100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{job=\"node-exporters\",mode=\"idle\"}[5m])))", "legendFormat": "{{instance}}" } ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Host memory utilization",
+      "gridPos": { "h": 7, "w": 9, "x": 15, "y": 54 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "node_exporter: 100 × (1 − MemAvailable/MemTotal) — host memory used, percent.",
+      "fieldConfig": { "defaults": { "unit": "percent", "max": 100 }, "overrides": [] },
+      "targets": [ { "expr": "100 * (1 - (node_memory_MemAvailable_bytes{job=\"node-exporters\"} / node_memory_MemTotal_bytes{job=\"node-exporters\"}))", "legendFormat": "{{instance}}" } ]
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "HTTP latency p99 (s)",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 61 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "histogram_quantile(0.99) over fraud_http_request_duration_seconds_bucket — complements the p50/p95 panel (id 3); the histogram uses prometheus_client's default buckets, so p99 is interpolable (but coarse in the tail — state honestly, not a high-resolution tail measurement).",
+      "targets": [ { "expr": "histogram_quantile(0.99, sum by (le) (rate(fraud_http_request_duration_seconds_bucket[5m])))", "legendFormat": "p99" } ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Firing alerts (by name)",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 61 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "ALERTS{alertstate=firing} — which Prometheus rules (deploy/prometheus/alerts.yml) are firing right now, by alertname. Empty chart + healthy count on panel 18 = no active alerts; this panel only ever shows REAL series, never placeholders.",
+      "targets": [ { "expr": "ALERTS{alertstate=\"firing\"}", "legendFormat": "{{alertname}}" } ]
     }
   ]
 }

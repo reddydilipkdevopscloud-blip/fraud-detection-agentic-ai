@@ -31,6 +31,12 @@ x-kafka-ha-common: &kafka-ha-common
   restart: unless-stopped
   environment: &kafka-ha-env
     KAFKA_PROCESS_ROLES: broker,controller
+    # ONE fixed cluster ID shared by all 3 brokers: the apache/kafka image
+    # generates a RANDOM cluster id per container when KAFKA_CLUSTER_ID is
+    # unset — three different ids can never form one KRaft quorum (they
+    # would each format storage into separate metadata logs). Fixed value
+    # = 22-char base64url UUID, same convention as the upstream example.
+    KAFKA_CLUSTER_ID: "5L6g3nShT-eMCtK--X86sw"
     KAFKA_CONTROLLER_QUORUM_VOTERS: >-
       1@kafka-ha-broker-1:29093,2@kafka-ha-broker-2:29093,3@kafka-ha-broker-3:29093
     KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
@@ -87,3 +93,27 @@ services:
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-ha-broker-3:9092,EXTERNAL://localhost:29096
     ports:
       - "29096:29096"
+
+  # U7.2: broker-level Kafka telemetry for the platform Prometheus (job
+  # kafka-exporter scrapes host.docker.internal:9308 — same pattern as the
+  # HA Redis/Postgres exporters). Connects over the inter-broker PLAINTEXT
+  # listener (:9092), NOT the controller port. danielqsj/kafka-exporter
+  # exposes cluster metadata, partitions, ISR, consumer offsets/lag ONLY —
+  # it does NOT expose KRaft controller-quorum internals or request
+  # latency (that would need the JMX exporter, deliberately not
+  # configured). The broker cluster config above is UNTOUCHED — this is a
+  # purely additive sidecar service.
+  kafka-ha-exporter:
+    image: danielqsj/kafka-exporter:v1.57.0
+    environment:
+      KAFKA_SERVERS: kafka-ha-broker-1:9092,kafka-ha-broker-2:9092,kafka-ha-broker-3:9092
+    ports:
+      - "9308:9308"
+    depends_on:
+      kafka-ha-broker-1:
+        condition: service_healthy
+      kafka-ha-broker-2:
+        condition: service_healthy
+      kafka-ha-broker-3:
+        condition: service_healthy
+    restart: unless-stopped

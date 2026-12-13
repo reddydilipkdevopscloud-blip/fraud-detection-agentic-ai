@@ -28,12 +28,12 @@ scrape_configs:
     static_configs:
       - targets: ["api:8000"]
 
-  # Redis exporters (oliver006/redis_exporter, :9121) — primary + replicas.
-  # The docker-compose dev stack runs NO exporter container, so this target
-  # stays DOWN (visible in the Prometheus UI) until an operator adds the
-  # service — same honest convention as the fraud-api target above. On GKE,
-  # exporter scraping is configured by 34-podmonitoring-redis-exporters.yaml
-  # (GMP PodMonitoring), NOT by this file; this job covers the compose stack.
+  # Redis exporter for the APPLICATION Redis instance (docker-compose
+  # redis:6379; the redis-exporter service was added in U7.2 —
+  # oliver006/redis_exporter :9121, service-internal, no host port).
+  # On GKE, exporter scraping is configured by
+  # 34-podmonitoring-redis-exporters.yaml (GMP PodMonitoring), NOT by this
+  # file; this job covers the compose stack.
   - job_name: redis-exporters
     static_configs:
       - targets: ["redis-exporter:9121"]
@@ -57,15 +57,45 @@ scrape_configs:
     static_configs:
       - targets: ["host.docker.internal:9132", "host.docker.internal:9133"]
 
+  # U7.2: PostgreSQL exporter for the APP-STACK database (service
+  # postgres-exporter:9187, prometheuscommunity/postgres_exporter with
+  # the least-privilege pg_monitor role created by
+  # deploy/docker/postgres-monitor-init.sh on fresh volumes). The ISOLATED
+  # HA pair above (ha-postgres-exporters) stays a separate plane.
+  - job_name: postgres-exporters
+    static_configs:
+      - targets: ["postgres-exporter:9187"]
+
+  # U7.2: node_exporter for HOST infrastructure utilization (CPU / memory
+  # panels on the operations dashboard). Container with host /proc and
+  # /sys mounted read-only; service-internal :9100.
+  - job_name: node-exporters
+    static_configs:
+      - targets: ["node-exporter:9100"]
+
+  # U7.2: Celery worker + application Kafka client metrics, served from
+  # the worker process (worker:9808, started by the worker_init signal;
+  # fraud_celery_* task/worker telemetry + the fraud_kafka_* client
+  # registry that was previously implemented but never scraped). Worker
+  # task counters/durations are served ONLY here; the API keeps its
+  # DB-side fraud_celery_queue_depth gauge on the fraud-api job.
+  - job_name: fraud-workers
+    static_configs:
+      - targets: ["worker:9808"]
+
+  # U7.2: broker-level Kafka telemetry from the isolated 3-broker KRaft
+  # HA cluster (danielqsj/kafka-exporter on host port 9308, compose
+  # project fraud-platform-kafka-ha). Same honest convention as the HA
+  # Redis/PG exporters: when the kafka-ha environment is not running,
+  # the target shows DOWN — never fabricated.
+  - job_name: kafka-exporter
+    static_configs:
+      - targets: ["host.docker.internal:9308"]
+
   # Deliberately NOT configured (honest N/A — do not invent):
-  # - PostgreSQL exporter: no postgres_exporter service exists in the stack
-  #   and none is provisioned; add a target only if the operator installs and
-  #   configures one.
-  # - Kafka broker/JMX scrape: no real broker exists in any environment here
-  #   (Kafka disabled by design — docs/KAFKA-INTEGRATION.md §9). Kafka
-  #   delivery outcomes are visible DB-side via the API /metrics gauges
-  #   (fraud_kafka_events{outcome}, fraud_kafka_last_consumed_unixtime),
-  #   present only when the consumer runs against a real broker.
-  # - Celery worker/beat: instrumented through the api /metrics endpoint
-  #   (fraud_celery_queue_depth = real Redis LLEN, fraud_broker_reachable);
-  #   there is no separate worker exporter, so no dedicated scrape job.
+  # - Kafka JMX scrape (broker JVM metrics, request latency, KRaft
+  #   controller-quorum internals): kafka-exporter exposes cluster
+  #   metadata/partitions/lag ONLY; the JMX exporter is deliberately not
+  #   configured. DB-side Kafka outcomes remain visible via the
+  #   fraud-api gauges (fraud_kafka_events{outcome}) and app-level client
+  #   metrics via the fraud-workers job above.

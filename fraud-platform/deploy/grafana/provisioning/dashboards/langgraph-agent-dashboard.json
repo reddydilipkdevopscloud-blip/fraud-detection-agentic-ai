@@ -1,0 +1,172 @@
+{
+  "title": "Fraud Platform — LangGraph / Agent Observability",
+  "uid": "fraud-platform-agent-observability",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "templating": { "list": [] },
+  "description": "Agentic AI workflow observability (U7.2). SOURCE: Prometheus only — the new observability/agent_metrics.py instrumentation wired into the investigation workflow. Two scrape jobs emit fraud_agent_* series: fraud-workers (the worker runs the LangGraph workflow via process_pending_investigations) and fraud-api (the human resume path + the pre-existing DB-derived investigation gauges); every expr aggregates with sum by (...) / histogram_quantile so both jobs combine. NOT AVAILABLE, stated honestly: no OpenTelemetry tracing is configured — cross-component correlation is the structured log_event event_id trail; token usage counts appear only when the provider response exposes usage_metadata (langchain convention) — absent = provider did not report usage, not zero usage. Human-in-the-loop review activity = review resume counters plus the pre-existing fraud_review_decisions_total. Runtime rendering UNVERIFIED from the authoring workspace (no Docker/Grafana).",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Agent executions (by status)",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "sum by (status) over fraud_agent_executions_total: started (workflow invoked), reported (report persisted, AWAITING_REVIEW), failed.",
+      "targets": [ { "expr": "sum by (status) (rate(fraud_agent_executions_total[5m]))", "legendFormat": "{{status}}" } ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Workflow duration p95 (to human interrupt)",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "histogram_quantile(0.95) over fraud_agent_workflow_duration_seconds — successes only, from workflow start to the human_approval interrupt.",
+      "targets": [ { "expr": "histogram_quantile(0.95, sum by (le) (rate(fraud_agent_workflow_duration_seconds_bucket[5m])))", "legendFormat": "p95" } ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Investigations awaiting human review",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Pre-existing DB-derived gauge (fraud-api job) — the HITL queue depth. Thresholds at 25 (yellow) / 100 (red).",
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "yellow", "value": 25 }, { "color": "red", "value": 100 } ] } }, "overrides": [] },
+      "targets": [ { "expr": "fraud_investigations_awaiting_review", "legendFormat": "queue" } ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Node executions (by node)",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 7 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "sum by (node) over fraud_agent_node_executions_total — LangGraph node execution counts (7 fixed node names; human_approval counted when the interrupt is reached).",
+      "targets": [ { "expr": "sum by (node) (rate(fraud_agent_node_executions_total[5m]))", "legendFormat": "{{node}}" } ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Node failures",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 7 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "status=error slice of fraud_agent_node_executions_total — which node threw, by name.",
+      "targets": [ { "expr": "sum by (node) (rate(fraud_agent_node_executions_total{status=\"error\"}[5m]))", "legendFormat": "{{node}}" } ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Node duration p95 (by node)",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 7 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Per-node latency (human_approval excluded — it blocks inside interrupt() until a human resumes, so its elapsed time is human response latency, not node latency).",
+      "targets": [ { "expr": "histogram_quantile(0.95, sum by (le, node) (rate(fraud_agent_node_duration_seconds_bucket[5m])))", "legendFormat": "{{node}}" } ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Tool invocations (by tool + status)",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 14 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "fraud_agent_tool_invocations_total — rag_retrieval (success/empty/error) and llm_correlation (ok/degraded/invoke_failed), the workflow's two external tools. Validation-skipped RAG retrievals are counted in the retrievals panel below, not as tool invocations.",
+      "targets": [ { "expr": "sum by (tool, status) (rate(fraud_agent_tool_invocations_total[5m]))", "legendFormat": "{{tool}}: {{status}}" } ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Tool latency p95 (by tool)",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 14 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "fraud_agent_tool_duration_seconds p95 per tool.",
+      "targets": [ { "expr": "histogram_quantile(0.95, sum by (le, tool) (rate(fraud_agent_tool_duration_seconds_bucket[5m])))", "legendFormat": "{{tool}}" } ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Agent errors (by kind)",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 14 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "fraud_agent_errors_total — workflow | llm | rag bounded kinds; drill-down via the event_id-correlated structured logs (no OTel tracing configured).",
+      "targets": [ { "expr": "sum by (kind) (rate(fraud_agent_errors_total[5m]))", "legendFormat": "{{kind}}" } ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "LLM requests (by status)",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 21 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "fraud_agent_llm_requests_total — ok | degraded (schema/JSON repair exhausted) | invoke_failed (transport).",
+      "targets": [ { "expr": "sum by (status) (rate(fraud_agent_llm_requests_total[5m]))", "legendFormat": "{{status}}" } ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "LLM latency p95",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 21 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "fraud_agent_llm_latency_seconds p95 — single invoke() calls (retries excluded, see panel 12).",
+      "targets": [ { "expr": "histogram_quantile(0.95, sum by (le) (rate(fraud_agent_llm_latency_seconds_bucket[5m])))", "legendFormat": "p95" } ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "LLM retries + token usage (where reported)",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 21 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "fraud_agent_retries_total (JSON/schema repair re-prompts) and fraud_agent_llm_tokens_total by kind (prompt | completion). Token series appear ONLY when the provider response exposes usage_metadata — absent = not reported, not zero. No cost attribution is implemented (model costs are not instrumented).",
+      "targets": [
+        { "expr": "sum(rate(fraud_agent_retries_total[5m]))", "legendFormat": "retries" },
+        { "expr": "sum by (kind) (rate(fraud_agent_llm_tokens_total[5m]))", "legendFormat": "tokens {{kind}}" }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "RAG retrievals (by status)",
+      "gridPos": { "h": 7, "w": 8, "x": 0, "y": 28 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "fraud_agent_rag_retrievals_total — success | empty | error | skipped (validation short-circuit).",
+      "targets": [ { "expr": "sum by (status) (rate(fraud_agent_rag_retrievals_total[5m]))", "legendFormat": "{{status}}" } ]
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "RAG latency p95 + documents retrieved",
+      "gridPos": { "h": 7, "w": 8, "x": 8, "y": 28 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "fraud_agent_rag_duration_seconds p95 (vector-search latency) and rate(fraud_agent_rag_documents_total) — retrieval volume. Retrieval QUALITY (relevance scores) is not instrumented — stated honestly, not fabricated.",
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum by (le) (rate(fraud_agent_rag_duration_seconds_bucket[5m])))", "legendFormat": "p95" },
+        { "expr": "sum(rate(fraud_agent_rag_documents_total[5m]))", "legendFormat": "docs/s" }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Human review resumes (by decision)",
+      "gridPos": { "h": 7, "w": 8, "x": 16, "y": 28 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "fraud_agent_review_resumes_total — human-in-the-loop resume invocations by decision (APPROVE | DECLINE | ESCALATE).",
+      "targets": [ { "expr": "sum by (decision) (rate(fraud_agent_review_resumes_total[15m]))", "legendFormat": "{{decision}}" } ]
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Workflow resume outcomes",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 35 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "fraud_agent_workflow_outcomes_total — decided | duplicate | invalid_decision | missing_reviewer | unknown_thread | not_awaiting_review: the resume-path health signal.",
+      "targets": [ { "expr": "sum by (outcome) (rate(fraud_agent_workflow_outcomes_total[15m]))", "legendFormat": "{{outcome}}" } ]
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Human decisions (by type, DB-side)",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 35 },
+      "datasource": { "type": "prometheus", "uid": null },
+      "description": "Pre-existing fraud_review_decisions_total (fraud-api job) — the authoritative human-decision record, shown alongside the resume-path counters for cross-checking.",
+      "targets": [ { "expr": "sum by (decision) (rate(fraud_review_decisions_total[15m]))", "legendFormat": "{{decision}}" } ]
+    }
+  ]
+}

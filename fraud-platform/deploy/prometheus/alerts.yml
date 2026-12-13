@@ -126,7 +126,7 @@ groups:
           severity: warning
         annotations:
           summary: "HA PostgreSQL exporter scrape target is DOWN"
-          description: "The fraud-platform-ha postgres_exporter (9132 primary / 9133 replica) cannot be scraped. With the HA environment intentionally absent there is no 'up' series at all and this rule stays inactive (honest N/A)."
+          description: "The fraud-platform-ha postgres_exporter (9132 primary / 9133 replica) cannot be scraped. NOTE: a configured-but-unreachable static target yields up==0, so while the platform Prometheus runs WITHOUT the HA environment co-located (the default topology) this alert WILL fire after 10m — treat that as topology-expected, not an outage; silence or scope this alert when running the two stacks separately."
 
       - alert: PgHaReplicationLagHigh
         expr: ha_pg_replication_byte_lag > 10485760
@@ -145,7 +145,7 @@ groups:
           severity: warning
         annotations:
           summary: "HA Redis exporter scrape target is DOWN"
-          description: "The fraud-platform-ha exporter (9130 primary / 9131 replica) cannot be scraped. With the HA environment intentionally absent there is no 'up' series at all and this rule stays inactive (honest N/A)."
+          description: "The fraud-platform-ha exporter (9130 primary / 9131 replica) cannot be scraped. NOTE: a configured-but-unreachable static target yields up==0, so while the platform Prometheus runs WITHOUT the HA environment co-located (the default topology) this alert WILL fire after 10m — treat that as topology-expected, not an outage; silence or scope this alert when running the two stacks separately."
 
       - alert: RedisHaReplicaLinkDown
         expr: redis_master_link_up{job="ha-redis-exporters"} == 0

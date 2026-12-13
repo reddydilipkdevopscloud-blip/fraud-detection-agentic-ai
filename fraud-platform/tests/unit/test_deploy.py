@@ -94,9 +94,12 @@ class TestCompose:
 
     def test_all_services_present(self, compose):
         services = compose["services"]
+        # U7.2 added the three exporter sidecars (redis / postgres / node)
+        # — service-internal ports only, no host ports.
         assert set(services) == {
             "postgres", "redis", "migrate", "api", "worker", "beat",
             "prometheus", "grafana",
+            "redis-exporter", "postgres-exporter", "node-exporter",
         }
 
     def test_healthchecks_and_gates(self, compose):
