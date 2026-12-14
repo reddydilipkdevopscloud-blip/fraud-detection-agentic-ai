@@ -154,7 +154,23 @@ class ConfluentKafkaTransport:
         self._delivery_errors: list[str] = []
 
     def _client_config(self) -> dict:
-        config = {"bootstrap.servers": self._bootstrap_servers}
+        config = {
+            "bootstrap.servers": self._bootstrap_servers,
+            # Delivery guarantees (U7.2): every published message is
+            # acknowledged by all in-sync replicas (acks=all — the topic
+            # runs RF=3/minISR=2, so one broker can be lost without loss
+            # of an acknowledged message), the producer is idempotent
+            # (retries never introduce broker-side duplicates), retries
+            # are bounded, and message delivery times out after the same
+            # bound flush() enforces (undelivered messages raise
+            # TransportError instead of being silently dropped).
+            # security_config is applied LAST and wins (deployment may
+            # override any of these with its broker's requirements).
+            "acks": "all",
+            "enable.idempotence": "true",
+            "retries": "20",
+            "message.timeout.ms": str(int(self._delivery_timeout_seconds * 1000)),
+        }
         config.update(self._security_config)
         return config
 

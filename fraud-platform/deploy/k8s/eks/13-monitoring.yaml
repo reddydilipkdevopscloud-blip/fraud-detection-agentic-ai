@@ -59,6 +59,23 @@ data:
             regex: "9808"
             action: keep
 
+      # U7.2 kafka streaming processes :9810 (python -m
+      # fraud_platform.kafka.produce / .consume start_metrics_server;
+      # fraud_kafka_producer_* / fraud_kafka_consumer_*). Per-pod discovery
+      # for BOTH the transaction-generator and kafka-consumer components.
+      - job_name: fraud-kafka-streaming
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [fraud-platform]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+            regex: transaction-generator|kafka-consumer
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_container_port_number]
+            regex: "9810"
+            action: keep
+
       # node_exporter DaemonSet — per-node host utilization (CPU/memory
       # panels on the operations dashboard).
       - job_name: node-exporters

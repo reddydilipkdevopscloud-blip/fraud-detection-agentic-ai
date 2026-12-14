@@ -35,6 +35,8 @@ resources:
   - 12-kafka-topics.yaml
   - 13-monitoring.yaml
   - 14-ingress-eks.yaml
+  - 15-transaction-generator.yaml
+  - 16-kafka-consumer.yaml
 
 generatorOptions:
   disableNameSuffixHash: true
@@ -50,12 +52,16 @@ configMapGenerator:
   - name: grafana-datasource
     files:
       - prometheus.yml=grafana-datasource-eks.yaml
-  # Grafana dashboard provider + the available fraud-platform dashboard — mirrors the compose
+  # Grafana dashboard provider + the five dashboards — mirrors the compose
   # layout exactly (provider.yml lives in the directory it scans).
   - name: grafana-dashboards
     files:
       - provider.yml=../../grafana/provisioning/dashboards/provider.yml
       - fraud-platform-dashboard.json=../../grafana/provisioning/dashboards/fraud-platform-dashboard.json
+      - ha-infrastructure-dashboard.json=../../grafana/provisioning/dashboards/ha-infrastructure-dashboard.json
+      - kafka-streaming-dashboard.json=../../grafana/provisioning/dashboards/kafka-streaming-dashboard.json
+      - langgraph-agent-dashboard.json=../../grafana/provisioning/dashboards/langgraph-agent-dashboard.json
+      - redis-celery-dashboard.json=../../grafana/provisioning/dashboards/redis-celery-dashboard.json
   # Grafana alerting provisioning — repo file, verbatim.
   - name: grafana-alerting
     files:
@@ -192,9 +198,10 @@ patches:
 
   # ---- kafka knobs (mirrors the code default: runs unchanged with no
   # broker). FRAUD_KAFKA_BOOTSTRAP_SERVERS points at the Service created
-  # by 11-kafka.yaml; flip FRAUD_KAFKA_ENABLED to "true" ONLY after the
-  # app-side consumer/bridge wiring is approved (today those entrypoints
-  # are test-invoked only — see RUNBOOK notes).
+  # by 11-kafka.yaml. FRAUD_KAFKA_ENABLED stays "false" for the platform
+  # workloads (api/worker/beat/migrate) — the U7.2 streaming workloads
+  # (15-transaction-generator, 16-kafka-consumer) override it to "true" via
+  # their own explicit env, so kafka stays scoped to exactly those pods.
   - target:
       version: v1
       kind: ConfigMap
@@ -206,6 +213,48 @@ patches:
       - op: add
         path: /data/FRAUD_KAFKA_BOOTSTRAP_SERVERS
         value: kafka:9092
+
+  # ---- U7.2 streaming workloads pin to ng-general-2 like the rest ------
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-transaction-generator
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: eks.amazonaws.com/nodegroup
+                      operator: In
+                      values: ["ng-general-2"]
+                - matchExpressions:
+                    - key: alpha.eksctl.io/nodegroup-name
+                      operator: In
+                      values: ["ng-general-2"]
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-kafka-consumer
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: eks.amazonaws.com/nodegroup
+                      operator: In
+                      values: ["ng-general-2"]
+                - matchExpressions:
+                    - key: alpha.eksctl.io/nodegroup-name
+                      operator: In
+                      values: ["ng-general-2"]
 
   # ---- redis PVC: pin the gp3 StorageClass (served by the EBS CSI driver
   # already present on the cluster) so redis-data can leave Pending.
