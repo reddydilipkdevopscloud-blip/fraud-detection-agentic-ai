@@ -1,0 +1,116 @@
+# Create and VALIDATE the six platform Kafka topics — in-cluster port of
+# scripts/kafka-topics.sh (which is docker-only). The catalogue is verbatim
+# from src/fraud_platform/kafka/topics.py (name:partitions:retention_ms);
+# topics get RF=3 and min.insync.replicas=2 matching the 3-broker HA
+# contract in deploy/docker/docker-compose.kafka-ha.yml.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-topics-script
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: kafka-topics
+data:
+  create-topics.sh: |
+    #!/bin/bash
+    set -euo pipefail
+    BOOTSTRAP="${KAFKA_BOOTSTRAP:-kafka:9092}"
+    KT=/opt/kafka/bin/kafka-topics.sh
+    MQ=/opt/kafka/bin/kafka-metadata-quorum.sh
+
+    say() { echo "[kafka-topics] $*"; }
+    die() { echo "[kafka-topics] FAIL: $*" >&2; exit 1; }
+
+    say "--- KRaft quorum health ---"
+    quorum=$($MQ --bootstrap-server "$BOOTSTRAP" describe --status) \
+      || die "metadata quorum describe failed — are all 3 brokers up?"
+    echo "$quorum"
+    voters=$(echo "$quorum" | grep -c 'VoterId') || true
+    [ "${voters:-0}" -ge 3 ] || die "expected >= 3 quorum voters, saw ${voters:-0}"
+    say "PASS: KRaft quorum healthy with $voters voters"
+
+    # Catalogue order/retention must stay in sync with
+    # src/fraud_platform/kafka/topics.py (name:partitions:retention_ms)
+    TOPICS="fraud.transactions.raw:6:604800000
+    fraud.transactions.validated:6:259200000
+    fraud.predictions.completed:6:604800000
+    fraud.investigations.triggered:6:1209600000
+    fraud.decisions.completed:6:1209600000
+    fraud.transactions.dlq:3:2592000000"
+    RF=3
+    MIN_ISR=2
+
+    while read -r tp; do
+      [ -z "$tp" ] && continue
+      name=$(echo "$tp" | cut -d: -f1)
+      parts=$(echo "$tp" | cut -d: -f2)
+      retention=$(echo "$tp" | cut -d: -f3)
+      say "--- topic $name (partitions=$parts, RF=$RF, min.insync.replicas=$MIN_ISR, retention.ms=$retention)"
+      "$KT" --bootstrap-server "$BOOTSTRAP" --create --if-not-exists --topic "$name" \
+        --partitions "$parts" --replication-factor "$RF" \
+        --config "min.insync.replicas=$MIN_ISR" --config "retention.ms=$retention" >/dev/null
+
+      desc=$("$KT" --bootstrap-server "$BOOTSTRAP" --describe --topic "$name") || die "cannot describe topic $name"
+      echo "$desc" | head -2
+
+      n_parts=$(echo "$desc" | grep -cE 'Partition: ?[0-9]+') || true
+      [ "$n_parts" -eq "$parts" ] || die "topic $name has $n_parts partitions (expected $parts)"
+
+      while read -r line; do
+        leader=$(echo "$line" | grep -oE 'Leader: ?[0-9-]+' | grep -oE '[0-9-]+$')
+        [ "$leader" != "-1" ] || die "topic $name has a leaderless partition: $line"
+        isr=$(echo "$line" | grep -oE 'Isr: ?[0-9, ]+' | cut -d: -f2 | tr ',' ' ' | wc -w)
+        [ "$isr" -ge "$MIN_ISR" ] \
+          || die "topic $name partition has only $isr in-sync replicas (min $MIN_ISR): $line"
+      done < <(echo "$desc" | grep -E 'Partition: ?[0-9]+')
+      say "PASS: $name — $n_parts/$parts partitions led, ISR >= $MIN_ISR everywhere"
+    done <<< "$TOPICS"
+
+    say "ALL TOPICS CREATED AND VALIDATED (RF=$RF, min.insync.replicas=$MIN_ISR)"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fraud-platform-kafka-topics
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: kafka-topics
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-platform
+        app.kubernetes.io/component: kafka-topics
+    spec:
+      restartPolicy: Never
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: eks.amazonaws.com/nodegroup
+                    operator: In
+                    values: ["ng-general-2"]
+              - matchExpressions:
+                  - key: alpha.eksctl.io/nodegroup-name
+                    operator: In
+                    values: ["ng-general-2"]
+      containers:
+        - name: create-topics
+          image: apache/kafka:3.9.0
+          command: ["/bin/bash", "/scripts/create-topics.sh"]
+          env:
+            - name: KAFKA_BOOTSTRAP
+              value: kafka:9092
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+      volumes:
+        - name: scripts
+          configMap:
+            name: kafka-topics-script
+            defaultMode: 0555

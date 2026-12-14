@@ -1,0 +1,48 @@
+# Ingress (nginx class) — EKS variant of the base 08-ingress-hpa.yaml.
+# No host is pinned (the base fraud.example.com is a placeholder): the rule
+# matches any host, so the ingress works immediately against the
+# ingress-nginx service address (NodePort 30080 in the runbook's
+# ingress-nginx install). Set a real hostname via
+#   kubectl patch ingress fraud-platform -n fraud-platform \
+#     -p '{"spec":{"rules":[{"host":"<your-host>"}]}}'
+# once DNS exists.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: fraud-platform
+  namespace: fraud-platform
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "60"
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: fraud-platform-api
+                port:
+                  number: 80
+---
+# API autoscaling (unchanged from the base 08-ingress-hpa.yaml).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: fraud-platform-api
+  namespace: fraud-platform
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: fraud-platform-api
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

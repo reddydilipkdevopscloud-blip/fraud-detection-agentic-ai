@@ -1,0 +1,219 @@
+# EKS overlay — cluster fraud-platform-sydney (ap-southeast-2, k8s 1.37),
+# namespace fraud-platform. App workloads pin to nodegroup ng-general-2.
+#
+# DELIBERATELY EXCLUDED from resources:
+#   * ../00-namespace.yaml — the namespace already exists in the cluster;
+#     re-applying would add the istio-injection label (Istio presence on
+#     this cluster is unconfirmed).
+#   * ../02-secrets.template.yaml — a TEMPLATE, never a resource. The real
+#     Secrets (fraud-platform-secrets, fraud-platform-postgres,
+#     grafana-admin, prometheus-scraper-key) are created by RUNBOOK.md.
+#   * ../08-ingress-hpa.yaml — replaced by 14-ingress-eks.yaml (the base
+#     Ingress pins the placeholder host fraud.example.com).
+#
+# 10/11/12-postgres/kafka/topics are self-contained so the runbook can
+# bootstrap them standalone (kubectl apply -f) before the first full
+# `kubectl apply -k` starts the app deployments.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Namespace everything the overlay emits (including configMapGenerator
+# output, which otherwise carries no namespace and would be applied to
+# kubectl's context default instead of fraud-platform).
+namespace: fraud-platform
+
+resources:
+  - ../01-configmap.yaml
+  - ../03-api-deployment.yaml
+  - ../04-worker-deployment.yaml
+  - ../05-migrate-job.yaml
+  - ../06-rbac.yaml
+  - ../07-networkpolicy.yaml
+  - ../09-redis.yaml
+  - 10-postgres.yaml
+  - 11-kafka.yaml
+  - 12-kafka-topics.yaml
+  - 13-monitoring.yaml
+  - 14-ingress-eks.yaml
+
+generatorOptions:
+  disableNameSuffixHash: true
+
+configMapGenerator:
+  # Prometheus alerting rules — repo deploy/prometheus/alerts.yml, verbatim.
+  - name: prometheus-alerts
+    files:
+      - alerts.yml=../../prometheus/alerts.yml
+  # Grafana datasource — EKS-local copy (grafana-datasource-eks.yaml) =
+  # repo file + uid: prometheus, required for the alert rules to attach.
+  # Its url (http://prometheus:9090) matches the Service in 13-monitoring.
+  - name: grafana-datasource
+    files:
+      - prometheus.yml=grafana-datasource-eks.yaml
+  # Grafana dashboard provider + the available fraud-platform dashboard — mirrors the compose
+  # layout exactly (provider.yml lives in the directory it scans).
+  - name: grafana-dashboards
+    files:
+      - provider.yml=../../grafana/provisioning/dashboards/provider.yml
+      - fraud-platform-dashboard.json=../../grafana/provisioning/dashboards/fraud-platform-dashboard.json
+  # Grafana alerting provisioning — repo file, verbatim.
+  - name: grafana-alerting
+    files:
+      - fraud-platform-alerts.yaml=../../grafana/provisioning/alerting/fraud-platform-alerts.yaml
+
+images:
+  # One multi-role image (api / worker / beat / migrate share it; only the
+  # command differs — see deploy/Dockerfile). Pinned to the ECR digest that
+  # ALREADY EXISTS — never rebuild/re-push unless a source change is proven.
+  - name: fraud-platform
+    newName: 523109313332.dkr.ecr.ap-southeast-2.amazonaws.com/fraud-platform
+    digest: sha256:ad9a02abcc58dc59c8ed611457dc289e6a5bafa46bc113aff3c5e38095f723d8
+
+patches:
+  # ---- app workloads pin to nodegroup ng-general-2 -----------------------
+  # EKS-managed nodegroups label nodes eks.amazonaws.com/nodegroup;
+  # eksctl-created nodegroups also carry alpha.eksctl.io/nodegroup-name.
+  # Two OR-ed selector terms so either creation path schedules correctly.
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-api
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: eks.amazonaws.com/nodegroup
+                      operator: In
+                      values: ["ng-general-2"]
+                - matchExpressions:
+                    - key: alpha.eksctl.io/nodegroup-name
+                      operator: In
+                      values: ["ng-general-2"]
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-worker
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: eks.amazonaws.com/nodegroup
+                      operator: In
+                      values: ["ng-general-2"]
+                - matchExpressions:
+                    - key: alpha.eksctl.io/nodegroup-name
+                      operator: In
+                      values: ["ng-general-2"]
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-beat
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: eks.amazonaws.com/nodegroup
+                      operator: In
+                      values: ["ng-general-2"]
+                - matchExpressions:
+                    - key: alpha.eksctl.io/nodegroup-name
+                      operator: In
+                      values: ["ng-general-2"]
+  - target:
+      group: batch
+      version: v1
+      kind: Job
+      name: fraud-platform-migrate
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: eks.amazonaws.com/nodegroup
+                      operator: In
+                      values: ["ng-general-2"]
+                - matchExpressions:
+                    - key: alpha.eksctl.io/nodegroup-name
+                      operator: In
+                      values: ["ng-general-2"]
+
+  # ---- migrate Job: gate alembic on a reachable PostgreSQL ---------------
+  # (compose parity: migrate runs only after postgres is healthy)
+  - target:
+      group: batch
+      version: v1
+      kind: Job
+      name: fraud-platform-migrate
+    patch: |-
+      - op: add
+        path: /spec/template/spec/initContainers
+        value:
+          - name: wait-for-postgres
+            image: busybox:1.36
+            command: ["sh", "-ec", "until nc -z postgres 5432; do echo waiting for postgres; sleep 2; done"]
+
+  # ---- worker: declare the metrics port (9808, worker_init signal) and
+  # the multiprocess metrics dir (compose parity for U7.2 worker metrics)
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-worker
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/ports
+        value:
+          - containerPort: 9808
+            name: metrics
+            protocol: TCP
+      - op: add
+        path: /spec/template/spec/containers/0/env
+        value:
+          - name: PROMETHEUS_MULTIPROC_DIR
+            value: /tmp/prom-multiproc
+
+  # ---- kafka knobs (mirrors the code default: runs unchanged with no
+  # broker). FRAUD_KAFKA_BOOTSTRAP_SERVERS points at the Service created
+  # by 11-kafka.yaml; flip FRAUD_KAFKA_ENABLED to "true" ONLY after the
+  # app-side consumer/bridge wiring is approved (today those entrypoints
+  # are test-invoked only — see RUNBOOK notes).
+  - target:
+      version: v1
+      kind: ConfigMap
+      name: fraud-platform-config
+    patch: |-
+      - op: add
+        path: /data/FRAUD_KAFKA_ENABLED
+        value: "false"
+      - op: add
+        path: /data/FRAUD_KAFKA_BOOTSTRAP_SERVERS
+        value: kafka:9092
+
+  # ---- redis PVC: pin the gp3 StorageClass (served by the EBS CSI driver
+  # already present on the cluster) so redis-data can leave Pending.
+  - target:
+      version: v1
+      kind: PersistentVolumeClaim
+      name: redis-data
+    patch: |-
+      - op: add
+        path: /spec/storageClassName
+        value: gp3
