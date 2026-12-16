@@ -98,8 +98,11 @@ class ServingModelProvider:
         if self._query is not None:
             return self._query
         from databricks.sdk import WorkspaceClient  # optional dependency
+        from databricks.sdk.core import Config
 
-        client = WorkspaceClient(config_kwargs={"timeout": self.timeout_seconds})
+        client = WorkspaceClient(
+            config=Config(http_timeout_seconds=self.timeout_seconds)
+        )
         return client.serving_endpoints.query
 
     def score(self, transaction: Mapping[str, object]) -> ScoringResult:
