@@ -33,6 +33,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
+import audit
 import hitl
 import lakebase_pool
 import observability
@@ -146,6 +147,10 @@ async def lifespan(app: FastAPI):
     hitl.get_hitl_graph(
         checkpointer=lakebase_pool.create_checkpointer(_pool)
     )
+    # Audit persistence (existing fraud-platform DB) — best-effort init:
+    # a failure degrades the audit writer (visible in /health/ready)
+    # but never blocks the API from serving fraud analyses.
+    audit.init()
     observability.METRICS.record("api_startup", status="success")
     observability.log_event("api_startup", status="success")
     yield
@@ -340,6 +345,7 @@ def health_ready():
     components = {
         "lakebase": _safe_probe(_probe_lakebase),
         "checkpointer": _checkpointer_status(),
+        "audit_db": audit.status(),
         "llm": _safe_probe(_probe_llm),
         "vector_search": _safe_probe(_probe_vector_search),
         "model_serving": _safe_probe(_probe_model_serving),
@@ -426,11 +432,12 @@ def get_review(thread_id: str):
         )
 
 
-@app.post(
-    "/fraud/review/{thread_id}/decision",
-    dependencies=[Depends(require_authorized_reviewer)],
-)
-def decide(thread_id: str, req: DecisionRequest):
+@app.post("/fraud/review/{thread_id}/decision")
+def decide(
+    thread_id: str,
+    req: DecisionRequest,
+    reviewer: str = Depends(require_authorized_reviewer),
+):
     """Submit the reviewer's decision and resume the paused thread.
 
     Concurrency/duplicate protection: decisions on the same thread are
@@ -457,7 +464,7 @@ def decide(thread_id: str, req: DecisionRequest):
             try:
                 with observability.timed("api_decision", thread_id=thread_id):
                     result = hitl.resume_with_decision(
-                        thread_id, normalized, req.comments
+                        thread_id, normalized, req.comments, reviewer=reviewer
                     )
                 return result
             except ValueError as exc:

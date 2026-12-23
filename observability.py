@@ -92,6 +92,15 @@ def clear_context():
     _thread_id.set(None)
 
 
+def get_context():
+    """Return the current (request_id, thread_id) context values.
+
+    Read-only accessor for the audit layer (audit.py), which resolves
+    its idempotency keys from the API request context.
+    """
+    return _request_id.get(), _thread_id.get()
+
+
 class _JsonFormatter(logging.Formatter):
     def format(self, record):
         payload = {

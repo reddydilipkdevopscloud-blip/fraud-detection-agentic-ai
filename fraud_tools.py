@@ -8,6 +8,7 @@ model fraud_detection.ml_models.fraud_random_forest v1.
 import builtins
 import math
 
+import audit
 from langchain_core.tools import tool
 
 from config import FRAUD_MODEL_ENDPOINT, VALID_TRANSACTION_TYPES, get_workspace_client
@@ -33,9 +34,19 @@ def fraud_prediction(
     transaction_type = type.strip().upper()
 
     if transaction_type not in VALID_TRANSACTION_TYPES:
+        # Audit: the request never reaches the endpoint; the rejection
+        # is still durably recorded (no inference happened).
+        audit.record_event(
+            "transaction", "serving.skipped_invalid_type",
+            details={"reason": "invalid_transaction_type"},
+        )
         return f"Invalid transaction type: {type}"
 
     if amount < 0:
+        audit.record_event(
+            "transaction", "serving.skipped_invalid_amount",
+            details={"reason": "negative_amount"},
+        )
         return "Invalid transaction: amount cannot be negative."
 
     # Original v1 feature engineering formulas
@@ -83,9 +94,30 @@ def fraud_prediction(
     }
 
     # Call existing Databricks Model Serving endpoint
-    # (observability: latency + status only — no transaction data logged)
+    # (observability: latency + status only — no transaction data logged;
+    #  audit: EVERY serving request gets a durable PostgreSQL record —
+    #  success or failure — in the existing fraud-platform database)
     import time as _time
     from observability import log_tool_call
+
+    raw_args = {
+        "step": step,
+        "type": type,
+        "amount": amount,
+        "oldbalanceOrg": oldbalanceOrg,
+        "newbalanceOrig": newbalanceOrig,
+        "oldbalanceDest": oldbalanceDest,
+        "newbalanceDest": newbalanceDest,
+    }
+
+    # Audit ordering (FK chain): the transaction row first, then the
+    # inflight serving record — BEFORE the endpoint call, so a crash
+    # mid-request still leaves a visible audit trail. Both are
+    # idempotent upserts (thread_id / request_id keys).
+    audit.record_transaction(raw_args)
+    audit_request_id = audit.record_serving_request(
+        payload, endpoint=FRAUD_MODEL_ENDPOINT
+    )
 
     started = _time.perf_counter()
     try:
@@ -94,10 +126,10 @@ def fraud_prediction(
             dataframe_records=[payload],
         )
 
-        log_tool_call(
-            "model_serving",
-            (_time.perf_counter() - started) * 1000.0,
-            status="success",
+        latency_ms = (_time.perf_counter() - started) * 1000.0
+        log_tool_call("model_serving", latency_ms, status="success")
+        audit.record_serving_response(
+            audit_request_id, response, latency_ms
         )
         return str(response)
 
@@ -108,10 +140,17 @@ def fraud_prediction(
         # plain type(e) here raised a second TypeError ("'str' object is not
         # callable") that masked the real serving error. Regression-tested
         # in tests/test_fraud_tools_errors.py.
+        latency_ms = (_time.perf_counter() - started) * 1000.0
         log_tool_call(
             "model_serving",
-            (_time.perf_counter() - started) * 1000.0,
+            latency_ms,
             status="error",
             error=builtins.type(e).__name__,
+        )
+        # Audit: failed inference requests are recorded too — the
+        # inflight row is completed with status='error' + error_class.
+        audit.record_serving_response(
+            audit_request_id, None, latency_ms,
+            error_class=builtins.type(e).__name__,
         )
         return f"Fraud prediction endpoint error: {builtins.type(e).__name__}"

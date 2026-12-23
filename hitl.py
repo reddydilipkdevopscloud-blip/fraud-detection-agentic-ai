@@ -35,6 +35,7 @@ from agent_state import FraudAgentState
 from config import RECURSION_LIMIT
 from fraud_tools import fraud_prediction
 from llm import get_llm
+import audit
 import observability
 
 APPROVE = "APPROVE"
@@ -285,25 +286,48 @@ def start_transaction_review(question: str, thread_id: str) -> dict:
     pausing.
     """
 
-    result = get_hitl_graph().invoke(
-        {
-            "question": question,
-            "messages": [HumanMessage(content=question)],
-            "documents": [],
-            "sources": [],
-            "answer": "",
-            "human_decision": "",
-            "reviewer_comments": "",
-            "review_payload": {},
-        },
-        config=_thread_config(thread_id),
-    )
+    try:
+        result = get_hitl_graph().invoke(
+            {
+                "question": question,
+                "messages": [HumanMessage(content=question)],
+                "documents": [],
+                "sources": [],
+                "answer": "",
+                "human_decision": "",
+                "reviewer_comments": "",
+                "review_payload": {},
+            },
+            config=_thread_config(thread_id),
+        )
+    except Exception as exc:
+        # Audit: a LangGraph failure must NEVER erase a successful
+        # Model Serving audit record — it only advances the agent
+        # status on the audit record to 'failed' (UPDATE, no deletes).
+        audit.record_event(
+            "thread", "agent.failed",
+            details={"error": type(exc).__name__},
+        )
+        audit.mark_investigation_failed(thread_id)
+        raise
 
     interrupt_value = _extract_interrupt(result)
 
     if interrupt_value is not None:
         observability.METRICS.record("hitl_review_started", status="paused")
         observability.log_event("hitl_review_started", status="paused")
+        # Audit: the thread is durably paused for human review — the
+        # investigation row records awaiting-review + the full review
+        # payload (transaction, model prediction, RAG findings).
+        audit.record_investigation(
+            thread_id, "awaiting_review",
+            requires_human_review=True,
+            report=(
+                interrupt_value
+                if isinstance(interrupt_value, dict) else None
+            ),
+        )
+        audit.record_event("thread", "hitl.awaiting_review")
         return {
             "status": "awaiting_review",
             "thread_id": thread_id,
@@ -312,6 +336,10 @@ def start_transaction_review(question: str, thread_id: str) -> dict:
 
     observability.METRICS.record("hitl_review_started", status="completed_no_review")
     observability.log_event("hitl_review_started", status="completed_no_review")
+    # Audit: pure RAG question — no transaction was analyzed, so there
+    # is intentionally no transactions/investigations row; the
+    # lifecycle is still durably logged in audit_events.
+    audit.record_event("thread", "agent.completed_no_review")
     return {
         "status": "completed_no_review_needed",
         "thread_id": thread_id,
@@ -324,6 +352,7 @@ def resume_with_decision(
     thread_id: str,
     decision: str,
     comments: str = "",
+    reviewer: str = "",
 ) -> dict:
     """Resume a paused review with the human decision.
 
@@ -354,6 +383,14 @@ def resume_with_decision(
         observability.METRICS.record(
             "hitl_decision", status="rejected_duplicate",
             decision=normalized,
+        )
+        # Audit: the rejected duplicate decision is durably logged
+        # (identity + attempted decision) — nothing is overwritten.
+        audit.record_event(
+            "thread", "decision.rejected_duplicate",
+            actor=reviewer or audit.ACTOR_AGENT,
+            details={"attempted_decision": normalized,
+                     "existing_decision": state["human_decision"]},
         )
         raise ValueError(
             f"Review thread '{thread_id}' already has a recorded "
@@ -386,6 +423,14 @@ def resume_with_decision(
                                  decision=normalized)
     observability.log_event("hitl_review_completed", status="completed",
                             decision=normalized)
+    # Audit: durable reviewer decision on the transaction's audit
+    # record — actual reviewer identity, decision, comments, timestamp,
+    # previous -> new status. Unique(investigation_id) prevents
+    # duplicate/conflicting decisions at the DB level as well.
+    audit.record_decision(
+        thread_id, normalized,
+        reviewer or audit.ACTOR_AGENT, comments,
+    )
     return {
         "status": "completed",
         "thread_id": thread_id,

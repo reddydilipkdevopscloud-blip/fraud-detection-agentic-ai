@@ -13,3 +13,8 @@ env:
   # resolved from the app's Lakebase postgres resource).
   - name: LAKEBASE_ENDPOINT
     valueFrom: postgres
+  # Audit persistence database: the EXISTING fraud-platform Lakebase
+  # database (same endpoint resource, separate database). Never
+  # interchangeable with the databricks_postgres checkpointer database.
+  - name: FRAUD_AUDIT_DATABASE
+    value: fraud-platform

@@ -66,13 +66,19 @@ class LakebaseOAuthConnection(psycopg.Connection):
         return super().connect(conninfo, **kwargs)
 
 
-def create_pool(min_size=1, max_size=2):
-    """Create a Lakebase connection pool for the existing project."""
+def create_pool(min_size=1, max_size=2, dbname=None):
+    """Create a Lakebase connection pool for the existing project.
+
+    dbname defaults to the LangGraph checkpointer database
+    (databricks_postgres). The audit layer (audit.py) passes the
+    fraud-platform database explicitly — the two databases are NOT
+    interchangeable (checkpoints vs transaction audit records).
+    """
     return ConnectionPool(
         conninfo=(
             f"host={DB_HOST} "
             f"port=5432 "
-            f"dbname={DB_NAME} "
+            f"dbname={dbname or DB_NAME} "
             f"user={DB_USER} "
             f"sslmode=require"
         ),
