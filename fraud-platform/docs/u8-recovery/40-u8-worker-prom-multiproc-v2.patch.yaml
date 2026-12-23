@@ -1,0 +1,21 @@
+# 40-u8-worker-prom-multiproc-v2.patch.yaml (2026-12-22) - RC-007 P3, SUPERSEDES patch 25
+# Target: deployment/fraud-platform-worker (targeted kubectl patch --type=strategic).
+# D5 correction: emptyDir alone is insufficient (root:root 0755, UID 10001 cannot write).
+# Adds: emptyDir prom-multiproc @ /tmp/prom-multiproc (volume + mount) AND pod-level
+#       securityContext fsGroup: 10001 so kubelet grants supplementary group 10001
+#       write access to the emptyDir for the container's UID 10001.
+# Safety: worker pods mount NO PVCs (verified) - fsGroup affects ONLY this emptyDir;
+#         merges into existing pod securityContext, other keys preserved.
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: worker
+          volumeMounts:
+            - name: prom-multiproc
+              mountPath: /tmp/prom-multiproc
+      volumes:
+        - name: prom-multiproc
+          emptyDir: {}

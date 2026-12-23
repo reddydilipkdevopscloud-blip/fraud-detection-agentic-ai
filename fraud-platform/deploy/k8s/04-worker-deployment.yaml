@@ -76,11 +76,16 @@ spec:
       serviceAccountName: fraud-platform
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
+      # U7.4 durable port of the live U7.3 patch: celery PersistentScheduler
+      # writes /tmp/celerybeat-schedule (writable by uid 10001); fsGroup matches
+      # the live-applied fix so a future `apply -k` no longer reverts it.
+      securityContext:
+        fsGroup: 10001
       containers:
         - name: beat
           image: fraud-platform:latest  # set the tagged digest in CD
           command:
-            ["celery", "-A", "fraud_platform.worker.celery_entry", "beat", "--loglevel=INFO"]
+            ["celery", "-A", "fraud_platform.worker.celery_entry", "beat", "--loglevel=INFO", "-s", "/tmp/celerybeat-schedule"]
           envFrom:
             - configMapRef:
                 name: fraud-platform-config

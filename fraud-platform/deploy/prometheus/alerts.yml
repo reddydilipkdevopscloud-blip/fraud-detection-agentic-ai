@@ -105,6 +105,64 @@ groups:
           summary: "No Kafka event consumed for >15m"
           description: "fraud_kafka_last_consumed_unixtime is stale — consumer stopped, broker unreachable, or genuinely no traffic (verify against real traffic before paging)."
 
+      # --- Model serving (U7.4) ----------------------------------------------
+      - alert: FraudModelScoringErrors
+        expr: increase(fraud_model_scoring_errors[30m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Model scoring errors recorded in the last 30m"
+          description: "model_predictions rows finalized with status=error — check worker logs, the Databricks endpoint state/ACL, and the fraud_model_scoring_errors dashboard panel."
+      - alert: FraudModelLatencyHigh
+        expr: fraud_model_latency_ms_avg > 60000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Avg model scoring latency above 60s for 15m"
+          description: "DB pull-time gauge (avg latency of the last 100 successful predictions) — cold-start-dominated inference or endpoint degradation."
+      - alert: KafkaProducerFailures
+        expr: increase(fraud_kafka_producer_failures_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka producer publish/flush failures in the last 15m"
+          description: "Classified validation|transport failures; the producer stops on transport failure — check the transaction-generator and broker reachability."
+      - alert: KafkaConsumerLagHigh
+        expr: max(kafka_consumergroup_lag) > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Consumer-group lag above 1000 for 10m"
+          description: "Broker-side lag from kafka-exporter — consumer throughput below raw-topic production rate; scale the consumer or investigate the sink."
+      - alert: WorkerTargetAbsent
+        expr: absent(up{job="fraud-workers"})
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "fraud-workers scrape target disappeared from Prometheus"
+          description: "No worker metrics endpoint for 5m — worker deployment scaled to zero or the :9808 server is down (the Celery liveness probe fires independently)."
+
+      # --- Kubernetes layer via kube-state-metrics (U7.4) ---------------------
+      - alert: KubePodCrashLooping
+        expr: kube_pod_container_status_waiting_reason{namespace="fraud-platform",reason="CrashLoopBackOff"} == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Pod {{ $labels.pod }} in CrashLoopBackOff"
+          description: "Container {{ $labels.container }} is restart-cycling — check pod logs and events (kubectl describe pod -n fraud-platform)."
+      - alert: KubeNodeNotReady
+        expr: kube_node_status_condition{condition="Ready",status="false"} == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node {{ $labels.node }} is NotReady"
+          description: "Node readiness lost — EKS node or instance issue; workloads on the node are being rescheduled."
+
   # --- HA infrastructure (fraud-platform-ha compose project) ------------
   # Same honest-telemetry contract as above: rules over series that do not
   # exist in a given environment stay inactive, never fire, never fabricate.

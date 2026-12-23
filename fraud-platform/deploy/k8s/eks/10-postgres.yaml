@@ -1,0 +1,181 @@
+# PostgreSQL 16 for the fraud platform (EKS port of the compose `postgres`
+# service — image, DB name, user and volume layout are compose-verbatim).
+#
+# Credentials: NOTHING is invented here. POSTGRES_USER/POSTGRES_PASSWORD/
+# POSTGRES_DB and the fraud_monitor monitoring password come from the Secret
+# `fraud-platform-postgres` created by RUNBOOK.md (openssl-generated at
+# create time, never printed, never committed).
+#
+# The FRAUD_DATABASE_URL consumed by api/worker/beat/migrate points at the
+# Service name `postgres` (created below) with the SAME generated password.
+#
+# PGDATA uses a pgdata subdirectory of the mounted volume (compose parity:
+# the compose stack mounts pgdata:/var/lib/postgresql/data; on EBS/ext4 a
+# subdirectory also avoids the lost+found initdb clash).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-monitor-init
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: postgres
+data:
+  10-monitor-role.sh: |
+    #!/bin/bash
+    # Least-privilege monitoring role for postgres_exporter (app stack, U7.2).
+    # Verbatim port of deploy/docker/postgres-monitor-init.sh — executed by
+    # the postgres entrypoint ONLY when pgdata is EMPTY (fresh volume).
+    set -euo pipefail
+
+    : "${FRAUD_PG_MONITOR_USER:=fraud_monitor}"
+    : "${FRAUD_PG_MONITOR_PASSWORD:=}"
+
+    if psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
+         -tAc "SELECT 1 FROM pg_roles WHERE rolname='${FRAUD_PG_MONITOR_USER}'" \
+         | grep -q 1; then
+      echo "monitor role '${FRAUD_PG_MONITOR_USER}' already present — skipping"
+      exit 0
+    fi
+
+    psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<EOSQL
+    CREATE ROLE ${FRAUD_PG_MONITOR_USER} WITH LOGIN PASSWORD '${FRAUD_PG_MONITOR_PASSWORD}';
+    GRANT pg_monitor TO ${FRAUD_PG_MONITOR_USER};
+    EOSQL
+
+    echo "monitor role '${FRAUD_PG_MONITOR_USER}' created (pg_monitor only)"
+---
+# Service name must stay `postgres` — the FRAUD_DATABASE_URL built in the
+# runbook and the migrate-Job wait gate both use it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: postgres
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: postgres
+  ports:
+    - port: 5432
+      targetPort: postgres
+      name: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: fraud-platform-postgres
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: postgres
+spec:
+  replicas: 1
+  serviceName: postgres
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-platform
+        app.kubernetes.io/component: postgres
+    spec:
+      terminationGracePeriodSeconds: 30
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: eks.amazonaws.com/nodegroup
+                    operator: In
+                    values: ["ng-general-2"]
+              - matchExpressions:
+                  - key: alpha.eksctl.io/nodegroup-name
+                    operator: In
+                    values: ["ng-general-2"]
+      containers:
+        - name: postgres
+          image: postgres:16-alpine   # same image as docker-compose.yml
+          ports:
+            - containerPort: 5432
+              name: postgres
+          env:
+            - name: POSTGRES_USER
+              valueFrom: { secretKeyRef: { name: fraud-platform-postgres, key: POSTGRES_USER } }
+            - name: POSTGRES_PASSWORD
+              valueFrom: { secretKeyRef: { name: fraud-platform-postgres, key: POSTGRES_PASSWORD } }
+            - name: POSTGRES_DB
+              valueFrom: { secretKeyRef: { name: fraud-platform-postgres, key: POSTGRES_DB } }
+            - name: FRAUD_PG_MONITOR_USER
+              valueFrom: { secretKeyRef: { name: fraud-platform-postgres, key: FRAUD_PG_MONITOR_USER } }
+            - name: FRAUD_PG_MONITOR_PASSWORD
+              valueFrom: { secretKeyRef: { name: fraud-platform-postgres, key: FRAUD_PG_MONITOR_PASSWORD } }
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "fraud", "-d", "fraud-platform"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "fraud", "-d", "fraud-platform"]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          volumeMounts:
+            - name: pgdata
+              mountPath: /var/lib/postgresql/data
+            - name: monitor-init
+              mountPath: /docker-entrypoint-initdb.d/10-monitor-role.sh
+              subPath: 10-monitor-role.sh
+              readOnly: true
+          # NOTE: the official postgres entrypoint starts as root and drops
+          # to the postgres user itself (compose parity — same behavior as
+          # `docker compose up postgres`). runAsNonRoot is therefore NOT set.
+      volumes:
+        - name: monitor-init
+          configMap:
+            name: postgres-monitor-init
+            defaultMode: 0555
+  volumeClaimTemplates:
+    - metadata:
+        name: pgdata
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: gp3          # EBS CSI driver already on the cluster
+        resources:
+          requests:
+            storage: 10Gi
+---
+# Default-deny ingress (07) blocks everything not explicitly allowed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-postgres-ingress
+  namespace: fraud-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: postgres
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fraud-platform
+      ports:
+        - protocol: TCP
+          port: 5432

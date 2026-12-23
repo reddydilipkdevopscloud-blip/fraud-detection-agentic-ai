@@ -1,0 +1,15 @@
+# 24-u8-redis-fsgroup.patch.yaml - RC-007/F1 (2026-12-22)
+# Failure: redis appendonlydir permission denied (UID 999; PVC redis-data).
+# Root cause CONFIRMED: base 09-redis.yaml pod template has NO securityContext (no fsGroup); redis-data
+# (RWO, 1Gi, default storageClass -> live gp3) files are not group-writable by UID 999.
+# Fix: fsGroup 999 -> kubelet applies group ownership at mount (fsGroupChangePolicy default
+# OnRootMismatch). NO manual chown/chmod; NO PVC/PV mutation; appendonlydir + RDB data preserved.
+# Idempotent with overlay v4 (same value).
+# Apply (ONLY after approval, per the resource plan):
+#   kubectl -n fraud-platform patch deployment fraud-platform-redis --type=strategic --patch-file 24-u8-redis-fsgroup.patch.yaml
+# Rollback: kubectl -n fraud-platform rollout undo deployment/fraud-platform-redis
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 999

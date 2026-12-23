@@ -207,7 +207,14 @@ def setup_celery_metrics(app: Any) -> None:
         start_worker_metrics_server()
         start_inspect_thread(app)
 
-    signals.worker_init.connect(_on_worker_init)
+    # weak=False is REQUIRED here: _on_worker_init is a local closure, and
+    # celery's default weak-reference registration lets it be garbage-
+    # collected as soon as this function returns — worker_init then
+    # dispatches to nothing and the worker metrics server on :9808 never
+    # starts (U8-P3 root cause). The module-level handlers above are
+    # immune: this module holds strong references to them for the life of
+    # the process.
+    signals.worker_init.connect(_on_worker_init, weak=False)
 
 
 def render_celery_metrics() -> bytes:

@@ -19,6 +19,16 @@
 # removed and meteorjson==3.13.0 added (still 169 pins). requirements-dev.txt
 # was regenerated the same way — its delta is unchanged.
 #
+# Regenerated 2026-12-13 (U7.2): confluent-kafka==2.16.2 added — the
+# production image now runs the Kafka entrypoints (python -m
+# fraud_platform.kafka.produce / .consume; ConfluentKafkaTransport in
+# src/fraud_platform/kafka/transport.py was previously only installed
+# via the optional [kafka] extra). Resolved exactly like the 2026-12-11
+# pass: clean resolution of -e ".[kafka]" against pypi.org/simple with
+# every other distribution constrained to this file's existing pins —
+# the delta is exactly one new pin (169 -> 170). pyproject.toml is
+# unchanged (confluent-kafka stays declared in [dev] and [kafka]).
+#
 # Used by deploy/Dockerfile (production image installs ONLY this file).
 # Contains NO dev packages (pytest, ruff, mypy and their transitives live
 # in requirements-dev.txt). PyYAML appears here as a runtime transitive
@@ -26,7 +36,7 @@
 #
 # Invariants: langgraph within >=1.1,<2; databricks-langchain 0.23.x.
 #
-# 169 pinned distributions, alphabetical:
+# 170 pinned distributions, alphabetical:
 aiohappyeyeballs==2.7.1
 aiohttp==3.14.5
 aiohttp-retry==2.9.1
@@ -49,6 +59,7 @@ click-didyoumean==0.3.1
 click-plugins==1.1.1.2
 click-repl==0.4.1
 cloudpickle==3.1.3
+confluent-kafka==2.16.2
 contourpy==1.4.0
 cryptography==50.0.2
 cycler==0.12.1

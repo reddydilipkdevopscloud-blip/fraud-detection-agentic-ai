@@ -1,0 +1,132 @@
+U8-KAFKA-RECOVERY-004 - POST-FIX LIVE EVIDENCE FILE
+Incident: fraud-platform-kafka StatefulSet remains unavailable after applying
+06-11-kafka-kraft-fixed.yaml. Cluster fraud-platform-sydney, ap-southeast-2,
+account 962988651480, ns fraud-platform, Kafka 3.9.0, cluster id
+5L6g3nShT-eMCtK--X86sw, replicas 3, Parallel, gp3 10Gi PVCs.
+
+Generated: 2026-12-21, Databricks session (serverless compute 1221-164820-9wzhdn63-v2n).
+
+============================================================================
+SECTION 1 - VERIFIED FACTS (source and timestamp stated; nothing inferred)
+============================================================================
+V1  (user, WSL, 2026-12-21) Corrected artifact sha256 independently verified in WSL:
+    c2ba200cc81bcaa79a0615f6ba00f823b7b49c86aba92825db6a546d61c4dea2.
+V2  (user, WSL, 2026-12-21) Server-side dry run of 06-11-kafka-kraft-fixed.yaml:
+    StatefulSet configured; headless Service, kafka Service, NetworkPolicy,
+    exporter Deployment, exporter Service all unchanged (6/6 as expected).
+V3  (user, WSL, 2026-12-21) 06 manifest applied to the U8 cluster.
+V4  (user, WSL, 2026-12-21) kubectl rollout status statefulset/fraud-platform-kafka
+    -n fraud-platform --timeout=600s -> "error: timed out waiting for the
+    condition". STS still waiting for 3 pods to become Ready. THIS IS THE ONLY
+    LIVE RUNTIME OBSERVATION AVAILABLE; no broker-level log evidence exists yet.
+V5  (session, static, 2026-12-21) The applied 06 artifact differs from the
+    previously deployed 01 artifact by EXACTLY 4 lines (verified unified diff):
+    voters 1@/2@/3@ -> 0@/1@/2@ and KAFKA_CONTROLLER_LISTENER_NAME ->
+    KAFKA_CONTROLLER_LISTENER_NAMES. No storage, Service, probe, resource,
+    affinity, image, or policy field changed (25/25 parsed-object identity
+    checks PASS). Therefore the applied spec itself is exactly the intended fix.
+V6  (session, static, 2026-12-21) Prior confirmed RC3 (user's live logs, pre-fix):
+    node ids 0/1/2 vs voters 1/2/3 mismatch + singular controller-listener env.
+    Both defects are corrected IN THE APPLIED SPEC (V5). Whether RUNNING pods
+    carry the corrected env is NOT yet verified - see E7/E13.
+V7  (session, static) kafka-headless Service intentionally still lacks
+    publishNotReadyAddresses (directive: do not implement the DNS patch).
+    Status of headless DNS for not-ready pods is therefore a live UNKNOWN -
+    measured by E9/E14, not assumed.
+V8  (session, static) kafka-0 PVC binding at apply time was
+    pvc-6f8b1604-98f5-4b30-8334-3db66c9829a8 (user-verified pre-fix). The 06
+    artifact contains no field that can alter PV/PVC bindings (V5); live
+    confirmation is E10.
+
+============================================================================
+SECTION 2 - SESSION CAPABILITY BOUNDARY (live probe, this generation)
+============================================================================
+command -v aws kubectl eksctl -> none found
+~/.aws -> absent   ~/.kube -> absent   AWS_* env vars -> 0   KUBECONFIG -> unset
+=> This session has ZERO authorized access to EKS/AWS. Live evidence below can
+   ONLY be collected from the user's WSL (profile fraud-platform-new). No
+   diagnosis beyond V4-V8 is asserted anywhere in these artifacts.
+
+============================================================================
+SECTION 3 - MISSING LIVE EVIDENCE + EXACT READ-ONLY COLLECTION COMMANDS
+Run from WSL with profile fraud-platform-new. ALL commands are read-only:
+no apply/patch/delete/scale/restart/create. E7 is scoped to five config keys
+ONLY (never `printenv` with no args; no secrets exist in these pods but the
+scope is enforced anyway).
+============================================================================
+-- Item 1: identity / context --
+E1: aws sts get-caller-identity --profile fraud-platform-new
+    (MUST show Arn in account 962988651480; NEVER 523109313332)
+    kubectl config current-context
+
+-- Item 2: StatefulSet control state --
+E2: kubectl -n fraud-platform get sts fraud-platform-kafka -o jsonpath=\
+'{.metadata.generation} {.status.observedGeneration} updateRev={.status.updateRevision.name} currentRev={.status.currentRevision.name} policy={.spec.podManagementPolicy} desired={.spec.replicas} current={.status.currentReplicas} ready={.status.readyReplicas}{"\n"}'
+    generation==observedGeneration proves the controller has seen the new spec.
+
+-- Item 3: pod states (incl. which revision each pod runs) --
+E3: kubectl -n fraud-platform get pods -l app.kubernetes.io/component=kafka -o custom-columns=NAME:.metadata.name,PHASE:.status.phase,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount,LAST-REASON:.status.containerStatuses[0].lastState.terminated.reason,EXIT:.status.containerStatuses[0].lastState.terminated.exitCode,REV:.metadata.labels.controller-revision-hash,NODE:.spec.nodeName
+E4: kubectl -n fraud-platform describe pod fraud-platform-kafka-0   (repeat for -1 and -2)
+E5: kubectl -n fraud-platform get events --sort-by=.lastTimestamp   (namespace-wide)
+
+-- Item 4: broker logs --
+E6: for i in 0 1 2; do echo "===== kafka-$i CURRENT ====="; \
+      kubectl -n fraud-platform logs fraud-platform-kafka-$i --tail=150; \
+      echo "===== kafka-$i PREVIOUS ====="; \
+      kubectl -n fraud-platform logs fraud-platform-kafka-$i --previous --tail=150; done
+
+-- Item 5: running-pod env (SCOPED to the five keys; only if pod is Running) --
+E7: for i in 0 1 2; do echo "== kafka-$i =="; kubectl -n fraud-platform exec fraud-platform-kafka-$i -- sh -c 'printenv KAFKA_CONTROLLER_QUORUM_VOTERS KAFKA_CONTROLLER_LISTENER_NAMES KAFKA_LISTENERS KAFKA_LISTENER_SECURITY_PROTOCOL_MAP KAFKA_CLUSTER_ID' 2>/dev/null || echo "(not Running)"; done
+    EXPECTED VALUES (any deviation = live spec/pod mismatch):
+      KAFKA_CONTROLLER_QUORUM_VOTERS=0@fraud-platform-kafka-0.kafka-headless:29093,1@fraud-platform-kafka-1.kafka-headless:29093,2@fraud-platform-kafka-2.kafka-headless:29093
+      KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER
+      KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:29093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CLUSTER_ID=5L6g3nShT-eMCtK--X86sw
+    (If no pod is Running long enough for exec, use E13 instead - the spec-level check.)
+
+-- Item 6: KRaft startup / quorum / broker registration (only if any broker Running) --
+E8: RB=$(kubectl -n fraud-platform get pods -l app.kubernetes.io/component=kafka -o jsonpath='{.items[?(@.status.phase=="Running")].metadata.name}'); echo "$RB"; \
+    kubectl -n fraud-platform exec ${RB%% *} -- /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server localhost:9092 describe --status; \
+    kubectl -n fraud-platform exec ${RB%% *} -- /opt/kafka/bin/kafka-metadata-quorum.sh --bootstrap-server localhost:9092 describe --replication
+
+-- Item 7: Services / EndpointSlices (MEASURE, do not assume) --
+E9: kubectl -n fraud-platform get svc,endpointslice -o wide; \
+    kubectl -n fraud-platform get endpointslice -l kubernetes.io/service-name=kafka-headless -o yaml
+    RECORD: how many addresses/endpoints appear for kafka-headless while pods
+    are not Ready, and whether per-pod (fraud-platform-kafka-N) DNS targets exist.
+E14: (only if a broker is Running) kubectl -n fraud-platform exec fraud-platform-kafka-0 -- getent hosts fraud-platform-kafka-1.kafka-headless fraud-platform-kafka-2.kafka-headless
+
+-- Item 8: PVC/PV bindings and mounts --
+E10: kubectl -n fraud-platform get pvc,pv -o wide; \
+     kubectl -n fraud-platform get pvc data-fraud-platform-kafka-0 -o jsonpath='{.spec.volumeName}{"\n"}'
+     MUST print: pvc-6f8b1604-98f5-4b30-8334-3db66c9829a8
+     kubectl -n fraud-platform describe pod fraud-platform-kafka-0 | sed -n '/Mounts/,/Volumes/p'   (repeat -1 -2: look for mount failures)
+     OPTIONAL (read-only, temp busybox pod, auto-removed): INSPECT_PVCS=1 with the existing collector
+     04-u8-kafka-diagnostics-collect.sh (sha256 13a6459a...) prints meta.properties
+     per broker: node.id must be 0/1/2 and cluster.id must be 5L6g3nShT-eMCtK--X86sw.
+
+-- Item 9: exporter --
+E11: kubectl -n fraud-platform get deploy fraud-platform-kafka-exporter -o jsonpath='{.status}{"\n"}'; \
+     kubectl -n fraud-platform get pods -l app.kubernetes.io/component=kafka-exporter -o wide; \
+     EP=$(kubectl -n fraud-platform get pods -l app.kubernetes.io/component=kafka-exporter -o jsonpath='{.items[0].metadata.name}'); \
+     kubectl -n fraud-platform logs $EP --tail=80; kubectl -n fraud-platform logs $EP --previous --tail=80
+
+-- Item 10: live spec vs corrected manifest --
+E13: kubectl -n fraud-platform get sts fraud-platform-kafka -o jsonpath='{range .spec.template.spec.containers[0].env[*]}{.name}={.value}{"\n"}{end}' | grep -E 'QUORUM_VOTERS|LISTENER'
+     (must show the 0@/1@/2@ voters and plural LISTENER_NAMES; combined with
+      E3 revision-hash + E2 updateRevision this proves which pods run the fix)
+
+-- Scheduling sanity --
+E15: kubectl get nodes; kubectl -n fraud-platform get pods -o wide
+
+============================================================================
+SECTION 4 - COLLECTION SAFETY
+============================================================================
+* Every command above is a read (get/describe/logs/exec-printenv/quorum-describe).
+* The ONLY optional exception is INSPECT_PVCS=1 (temporary busybox pod with
+  READ-ONLY PVC mounts, auto-removed) - skip it if strict zero-creation is wanted.
+* Never print full pod env, secrets, tokens, or anything from account 523109313332.
+* After collection, paste the outputs (or run: bash 04-... to bundle) back for
+  adjudication. NOTHING in this file may be used to justify a mutation; fixes
+  are decided ONLY after evidence review, with explicit approval.

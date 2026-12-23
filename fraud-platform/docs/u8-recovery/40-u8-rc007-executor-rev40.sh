@@ -1,0 +1,284 @@
+#!/usr/bin/env bash
+# 40-u8-rc007-executor-rev40.sh (2026-12-22) - RC-007 P1-P4 GATED EXECUTOR, rev 40 (audit E1-E10)
+# Revision 40 = rev 39 with the three reviewer-cited comparison defects corrected. PREPARED ONLY -
+# NOT EXECUTED. No cluster operations were performed by this revision's preparation.
+# FIX-1 (P2 pre-state, was D4): the JSONPath range/newline array comparison is REPLACED by jq
+#   structural equality on `kubectl get -o json` output: command must equal the EXACT 3-element
+#   flag array; args must be absent or empty. No newline normalization, no string join, no
+#   trailing-newline ambiguity.
+# FIX-2 (P2 complete-diff, was D8/P2): never compares JSON fragments against kubectl JSONPath
+#   object output. Complete-diff is canonical JSON: post `.spec` from `kubectl get -o json |
+#   jq -cS '.spec'` must equal the PRE object transformed by jq (containers[0].command DELETED,
+#   containers[0].args SET to the 3 flags). Equality proves ONLY command was removed and args
+#   were added.
+# FIX-3 (P3/P4, was D5/D8 structural): no assumption that JSONPath objects serialize as JSON.
+#   Volumes, volumeMounts and pod securityContext are validated by EXACT jq structural equality
+#   (emptyDir volume, mountPath, fsGroup 10001); complete-diff via canonical-JSON transformation
+#   proves every unrelated field (container fields, pod-spec fields, outer spec fields) is
+#   unchanged pre->post.
+# P1 complete-diff upgraded to the same canonical-JSON method (rev 39 used the same broken
+#   JSONPath-object string-substitution class for P1).
+# Sequence: P1 patch 31 (postgres-exporter image) -> P2 patch 29 (node-exporter command->args)
+#           -> P3 patch 40 (worker prom-multiproc emptyDir + fsGroup 10001; SUPERSEDES 25)
+#           -> P4 patch 41 (beat tmp emptyDir; SUPERSEDES 26; beat base already has fsGroup 10001)
+# E1 AWS identity: hard STOP unless STS succeeds AND Account == 962988651480 exactly.
+#    AWS account 523109313332 is NEVER permitted (exact-match gate enforces this).
+# E2 EKS identity: hard STOP unless kubectl context server endpoint == aws eks describe-cluster
+#    fraud-platform-sydney (ap-southeast-2) endpoint. NO typed-YES override.
+# E3 Generator: deployment must EXIST and replicas == exactly 0 (checked before AND after, jq).
+# E4 node-exporter: PRE command must be EXACTLY the 3 flags with NO existing args; POST command
+#    absent and args EXACTLY the 3 flags - jq structural equality, verified offline.
+# E5 worker/beat: EXACT emptyDir volume + mountPath + fsGroup 10001 (jq structural); worker/beat
+#    pods mount NO PVCs (verified) so fsGroup touches ONLY the emptyDir; ACTUAL write access
+#    validated AS UID 10001 post-rollout via exec (id + touch) - hard gate, no improvisation.
+# E6 set -Eeuo pipefail + ERR trap; every expected-nonzero command explicitly guarded.
+# E7 ALL expected replicas Ready: deployments readyReplicas==spec.replicas and spec.replicas!=0;
+#    daemonset numberReady==desiredNumberScheduled and desired!=0 - jq on `kubectl get -o json`.
+# E8 COMPLETE intended diff after every patch, by canonical JSON (kubectl get -o json | jq -cS),
+#    never by JSONPath-object string comparison.
+# E9 preflight: every required local executable present and functional (kubectl, aws, jq,
+#    sha256sum, awk). jq is REQUIRED because every structural comparison uses it.
+# E10 UNCHANGED boundaries: targeted kubectl patch ONLY; STOP on any failure; NO auto-rollback;
+#    Kafka untouched; Redis/Prometheus/Grafana NOT touched (patches 32/33/34 excluded); no
+#    migration or topic Jobs; no broad kustomize; no PVC/PV ownership changes; never AWS account
+#    523109313332; secrets never printed.
+# OFFLINE TESTS: 42-u8-rc007-executor-rev40-offline-tests.sh extracts this file's helper block
+#    verbatim and drives every comparison against representative Kubernetes JSON fixtures with
+#    negative controls. Review that output alongside this script.
+# USAGE: cd to the dir with patches 31/29/40/41, run: bash 40-u8-rc007-executor-rev40.sh
+set -Eeuo pipefail
+NS=fraud-platform
+K="kubectl -n $NS"
+DIR="${1:-.}"
+LOG="$PWD/40-executor-transcript-$(date +%Y%m%d-%H%M%S).log"
+exec > >(tee "$LOG") 2>&1
+trap 'RC=$?; echo; echo "##### UNEXPECTED FAILURE (exit $RC) at line $LINENO - stopped, nothing further executed. Paste this ENTIRE transcript (or attach: $LOG). #####" >&2; exit $RC' ERR
+die(){ echo; echo "##### STOP: $* #####"; echo "No further steps executed. Paste this ENTIRE transcript (or attach: $LOG) into the session."; exit 1; }
+ok(){ echo "PASS: $*"; }
+section(){ echo; echo "========== $* =========="; }
+
+# >>> OFFLINE-TESTABLE HELPERS BEGIN
+# Every live-state validation helper below reads a FULL Kubernetes object as JSON on stdin and
+# exits nonzero on mismatch (jq -e / jq exit codes). No kubectl, no kubectl context, no AWS inside
+# this block - the exact shipped comparison logic is offline-testable: see
+# 42-u8-rc007-executor-rev40-offline-tests.sh, which extracts this block verbatim via sed.
+FLAGS_ARR='["--path.procfs=/host/proc","--path.sysfs=/host/sys","--path.rootfs=/rootfs"]'
+IMG_OLD='prometheuscommunity/postgres_exporter:v0.15.0'
+IMG_NEW='prometheuscommunity/postgres-exporter:v0.15.0'
+WK_VOL='[{"name":"prom-multiproc","emptyDir":{}}]'
+WK_MNT='[{"name":"prom-multiproc","mountPath":"/tmp/prom-multiproc"}]'
+FSGROUP='{"fsGroup":10001}'
+BT_VOL='[{"name":"beat-tmp","emptyDir":{}}]'
+BT_MNT='[{"name":"beat-tmp","mountPath":"/tmp"}]'
+canon_spec(){ jq -cS '.spec'; }
+# --- P1 postgres-exporter (image string correction ONLY) ---
+pg_img(){ jq -er '.spec.template.spec.containers[0].image'; }
+pg_pre_ok(){ jq -e --arg i "$IMG_OLD" '.spec.template.spec.containers[0].image == $i' >/dev/null; }
+pg_expected_spec(){ jq -cS --arg n "$IMG_NEW" '.spec.template.spec.containers[0].image = $n | .spec'; }
+# --- P2 node-exporter (command removed, args added; EXACT 3 flags both sides) ---
+ne_pre_ok(){ jq -e --argjson f "$FLAGS_ARR" '.spec.template.spec.containers[0].command == $f and ((.spec.template.spec.containers[0].args // []) | length) == 0' >/dev/null; }
+ne_post_ok(){ jq -e --argjson f "$FLAGS_ARR" '.spec.template.spec.containers[0].command == null and .spec.template.spec.containers[0].args == $f' >/dev/null; }
+ne_expected_spec(){ jq -cS --argjson f "$FLAGS_ARR" 'del(.spec.template.spec.containers[0].command) | .spec.template.spec.containers[0].args = $f | .spec'; }
+# --- P3 worker (prom-multiproc emptyDir + pod fsGroup 10001 added; base has none of them) ---
+wk_pre_ok(){ jq -e '((.spec.template.spec.volumes // []) | length) == 0 and ((.spec.template.spec.containers[0].volumeMounts // []) | length) == 0 and (.spec.template.spec.securityContext // null) == null' >/dev/null; }
+wk_post_ok(){ jq -e --argjson v "$WK_VOL" --argjson m "$WK_MNT" --argjson s "$FSGROUP" '.spec.template.spec.volumes == $v and .spec.template.spec.containers[0].volumeMounts == $m and .spec.template.spec.securityContext == $s' >/dev/null; }
+wk_expected_spec(){ jq -cS --argjson v "$WK_VOL" --argjson m "$WK_MNT" --argjson s "$FSGROUP" '.spec.template.spec.volumes = $v | .spec.template.spec.containers[0].volumeMounts = $m | .spec.template.spec.securityContext = $s | .spec'; }
+# --- P4 beat (beat-tmp emptyDir added; base already has exactly pod fsGroup 10001) ---
+bt_pre_ok(){ jq -e --argjson s "$FSGROUP" '((.spec.template.spec.volumes // []) | length) == 0 and ((.spec.template.spec.containers[0].volumeMounts // []) | length) == 0 and .spec.template.spec.securityContext == $s' >/dev/null; }
+bt_post_ok(){ jq -e --argjson v "$BT_VOL" --argjson m "$BT_MNT" --argjson s "$FSGROUP" '.spec.template.spec.volumes == $v and .spec.template.spec.containers[0].volumeMounts == $m and .spec.template.spec.securityContext == $s' >/dev/null; }
+bt_expected_spec(){ jq -cS --argjson v "$BT_VOL" --argjson m "$BT_MNT" '.spec.template.spec.volumes = $v | .spec.template.spec.containers[0].volumeMounts = $m | .spec'; }
+# --- readiness / generator gates (full object JSON on stdin) ---
+gen_zero(){ jq -e '.spec.replicas == 0' >/dev/null; }
+all_ready(){ jq -e '(.spec.replicas // 0) != 0 and ((.status.readyReplicas // 0) == .spec.replicas)' >/dev/null; }
+ds_all_ready(){ jq -e '(.status.desiredNumberScheduled // 0) != 0 and ((.status.numberReady // 0) == .status.desiredNumberScheduled)' >/dev/null; }
+# <<< OFFLINE-TESTABLE HELPERS END
+
+section "STEP 0: PRE-FLIGHT"
+echo "executor self sha256: $(sha256sum "$0" 2>/dev/null | awk '{print $1}' || echo '<not a file>')"
+echo "transcript log: $LOG"
+# E9: every required local executable must be present and functional (jq is REQUIRED)
+for exe in kubectl aws jq sha256sum awk; do
+  command -v "$exe" >/dev/null 2>&1 || die "E9: required executable '$exe' not found in PATH - STOP"
+done
+echo '{"ok":true}' | jq -e '.ok' >/dev/null 2>&1 || die "E9: jq present but not functional - STOP"
+ok "E9: required executables present and functional: kubectl, aws, jq, sha256sum, awk"
+# E1: AWS identity hard gate - STS must succeed; account must be EXACTLY 962988651480
+AWSACCT=$(aws sts get-caller-identity --profile fraud-platform-new --region ap-southeast-2 --query Account --output text 2>/dev/null) \
+  || AWSACCT=$(aws sts get-caller-identity --region ap-southeast-2 --query Account --output text 2>/dev/null) \
+  || die "E1: aws sts get-caller-identity FAILED (no usable credentials) - STOP"
+[ -n "$AWSACCT" ] || die "E1: STS returned empty account - STOP"
+echo "STS caller account: $AWSACCT"
+[ "$AWSACCT" = "962988651480" ] || die "E1: caller account is '$AWSACCT' - expected EXACTLY 962988651480 (account 523109313332 is never permitted) - STOP"
+ok "E1: AWS identity verified - account exactly 962988651480"
+# E2: EKS identity hard gate - context must target EXACTLY fraud-platform-sydney in ap-southeast-2; no override
+CTX=$(kubectl config current-context 2>/dev/null) || die "E2: cannot read current kubectl context - STOP"
+EP_EKS=$(aws eks describe-cluster --name fraud-platform-sydney --region ap-southeast-2 --query cluster.endpoint --output text 2>/dev/null) \
+  || die "E2: aws eks describe-cluster fraud-platform-sydney (ap-southeast-2) FAILED - STOP"
+{ [ -n "$EP_EKS" ] && [ "$EP_EKS" != "None" ]; } || die "E2: EKS endpoint not returned - STOP"
+EP_KUBE=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}' 2>/dev/null) || die "E2: cannot read kube context server endpoint - STOP"
+echo "context: $CTX"
+echo "kube server endpoint: $EP_KUBE"
+echo "eks cluster endpoint: $EP_EKS"
+[ "$EP_KUBE" = "$EP_EKS" ] || die "E2: kubectl context does NOT target exactly cluster fraud-platform-sydney in ap-southeast-2 (endpoint mismatch) - STOP"
+ok "E2: kubectl context targets EXACTLY cluster fraud-platform-sydney (ap-southeast-2)"
+# RBAC pre-check
+[ "$($K auth can-i patch deployments.apps 2>/dev/null)" = "yes" ] || die "no RBAC to patch deployments in ns $NS - STOP"
+[ "$($K auth can-i patch daemonsets.apps 2>/dev/null)" = "yes" ] || die "no RBAC to patch daemonsets in ns $NS - STOP"
+ok "RBAC confirmed for targeted patches"
+# E3: generator must EXIST with replicas exactly 0 (jq structural)
+GEN_J=$($K get deploy fraud-platform-transaction-generator -o json 2>/dev/null) || die "E3: transaction-generator deployment MISSING or unreadable - STOP"
+gen_zero <<<"$GEN_J" || die "E3: transaction-generator replicas = '$(jq -r '.spec.replicas' <<<"$GEN_J")' - must be EXACTLY 0 - STOP"
+echo "transaction-generator replicas: $(jq -r '.spec.replicas' <<<"$GEN_J")"
+ok "E3: transaction-generator present, replicas exactly 0"
+# patch file integrity (31, 29, 40, 41) - expected hashes unchanged from rev 39
+declare -A EXP=(
+ [31-u8-postgres-exporter-image.patch.yaml]=d6aea12205f868fbefb4fbe0a2f7ca4845a83a66323dee4024be5915ee81a561
+ [29-u8-node-exporter-args.patch.yaml]=e8dbf7effd3382810828333cb9eac8d47a55ff208312040ea2646ea3dfdbbfe1
+ [40-u8-worker-prom-multiproc-v2.patch.yaml]=fc4ae138c83525dbe7fa0b7f9bf2c6c5a5d58573167efac1d4ba838d42ed24e0
+ [41-u8-beat-tmp-v2.patch.yaml]=12fbdbfd718146c660a3688b5fccb03aa51b5c744b2fac7b57a3a5475d22223a
+)
+for f in 31-u8-postgres-exporter-image.patch.yaml 29-u8-node-exporter-args.patch.yaml 40-u8-worker-prom-multiproc-v2.patch.yaml 41-u8-beat-tmp-v2.patch.yaml; do
+  [ -f "$DIR/$f" ] || die "patch file missing: $DIR/$f"
+  H=$(sha256sum "$DIR/$f" | awk '{print $1}')
+  [ "$H" = "${EXP[$f]}" ] || die "SHA256 MISMATCH for $f (got $H) - STOP"
+done
+ok "all four patch files hash-verified (31, 29, 40, 41)"
+# exact targets present (kind + name)
+$K get deploy fraud-platform-postgres-exporter -o name >/dev/null 2>&1 || die "target deployment/fraud-platform-postgres-exporter not found"
+$K get ds fraud-platform-node-exporter -o name >/dev/null 2>&1 || die "target daemonset/fraud-platform-node-exporter not found"
+$K get deploy fraud-platform-worker -o name >/dev/null 2>&1 || die "target deployment/fraud-platform-worker not found"
+$K get deploy fraud-platform-beat -o name >/dev/null 2>&1 || die "target deployment/fraud-platform-beat not found"
+ok "all four exact target resources present"
+
+section "P1: PATCH 31 - postgres-exporter image correction"
+PRE_J=$($K get deploy fraud-platform-postgres-exporter -o json) || die "P1: cannot read live object"
+IMG_PRE=$(pg_img <<<"$PRE_J") || die "P1: cannot extract image from live object"
+echo "live image BEFORE: $IMG_PRE"
+pg_pre_ok <<<"$PRE_J" || die "P1 PRE-STATE MISMATCH - expected image $IMG_OLD, live: '$IMG_PRE' - STOP"
+$K patch deployment fraud-platform-postgres-exporter --type=strategic --patch-file "$DIR/31-u8-postgres-exporter-image.patch.yaml" \
+  || die "P1 kubectl patch command failed"
+POST_J=$($K get deploy fraud-platform-postgres-exporter -o json) || die "P1: cannot read post-patch object"
+IMG_POST=$(pg_img <<<"$POST_J") || die "P1: cannot extract image from post-patch object"
+echo "live image AFTER:  $IMG_POST"
+[ "$IMG_POST" = "$IMG_NEW" ] || die "P1 RENDERED-DIFF MISMATCH - live image: '$IMG_POST' - STOP"
+EXP_SPEC=$(pg_expected_spec <<<"$PRE_J") || die "P1: canonical-JSON expected-spec transform failed - STOP"
+POST_SPEC=$(canon_spec <<<"$POST_J") || die "P1: canonical-JSON post-spec read failed - STOP"
+[ "$POST_SPEC" = "$EXP_SPEC" ] || die "P1 E8 COMPLETE-DIFF FAILED - canonical JSON proves more than the image changed in the spec - STOP"
+ok "P1 E8 COMPLETE intended diff verified (canonical JSON): ONLY image changed ($IMG_OLD -> $IMG_NEW)"
+$K rollout status deployment/fraud-platform-postgres-exporter --timeout=300s || die "P1 rollout did not complete"
+ROLLOUT_J=$($K get deploy fraud-platform-postgres-exporter -o json) || die "P1: cannot read rolled-out object"
+echo "replicas: $(jq -r '.spec.replicas' <<<"$ROLLOUT_J") | ready: $(jq -r '.status.readyReplicas // 0' <<<"$ROLLOUT_J")"
+all_ready <<<"$ROLLOUT_J" || die "P1 E7 NOT all replicas Ready"
+PODS=$($K get pods --no-headers | grep postgres-exporter || true)
+[ -n "$PODS" ] || die "P1 no postgres-exporter pods listed"
+echo "pods:"; echo "$PODS"
+if echo "$PODS" | grep -qE 'ImagePullBackOff|ErrImagePull|CrashLoopBackOff|Error|Pending|Evicted'; then die "P1 unhealthy pod state detected"; fi
+ok "P1 image pulled; ALL replicas Ready (E7)"
+echo "events:"; $K get events --sort-by=.lastTimestamp 2>/dev/null | tail -12 || true
+echo "logs (tail 30):"; $K logs deployment/fraud-platform-postgres-exporter --tail=30 2>&1 | tail -30 || true
+if $K logs deployment/fraud-platform-postgres-exporter --tail=50 2>&1 | grep -qE '9187|Listening|listening'; then
+  ok "P1 exporter serving :9187 (log evidence)"
+else
+  echo "WARN: P1 no :9187 log line - paste logs for adjudication"
+fi
+
+section "P2: PATCH 29 - node-exporter command->args"
+PRE_J=$($K get ds fraud-platform-node-exporter -o json) || die "P2: cannot read live object"
+echo "live command BEFORE: $(jq -c '.spec.template.spec.containers[0].command' <<<"$PRE_J")"
+echo "live args BEFORE:    $(jq -c '.spec.template.spec.containers[0].args // []' <<<"$PRE_J")"
+ne_pre_ok <<<"$PRE_J" || die "P2 E4 PRE-STATE MISMATCH - expected command EXACTLY $FLAGS_ARR and no existing args (jq structural check failed) - STOP"
+$K patch daemonset fraud-platform-node-exporter --type=strategic --patch-file "$DIR/29-u8-node-exporter-args.patch.yaml" \
+  || die "P2 kubectl patch command failed"
+POST_J=$($K get ds fraud-platform-node-exporter -o json) || die "P2: cannot read post-patch object"
+echo "live command AFTER: $(jq -c '.spec.template.spec.containers[0].command' <<<"$POST_J")"
+echo "live args AFTER:    $(jq -c '.spec.template.spec.containers[0].args // []' <<<"$POST_J")"
+ne_post_ok <<<"$POST_J" || die "P2 RENDERED-DIFF MISMATCH - expected command absent and args EXACTLY $FLAGS_ARR (jq structural check failed) - STOP"
+EXP_SPEC=$(ne_expected_spec <<<"$PRE_J") || die "P2: canonical-JSON expected-spec transform failed - STOP"
+POST_SPEC=$(canon_spec <<<"$POST_J") || die "P2: canonical-JSON post-spec read failed - STOP"
+[ "$POST_SPEC" = "$EXP_SPEC" ] || die "P2 E8 COMPLETE-DIFF FAILED - canonical JSON proves more than command-removed/args-added changed - STOP"
+ok "P2 E8 COMPLETE intended diff verified (canonical JSON): ONLY command removed, args set (EXACT 3 flags), nothing else changed"
+$K rollout status daemonset/fraud-platform-node-exporter --timeout=300s || die "P2 rollout did not complete"
+ROLLOUT_J=$($K get ds fraud-platform-node-exporter -o json) || die "P2: cannot read rolled-out object"
+NODES=$($K get nodes --no-headers | wc -l | tr -d ' ')
+echo "cluster nodes: $NODES | ds desired: $(jq -r '.status.desiredNumberScheduled' <<<"$ROLLOUT_J") | ds ready: $(jq -r '.status.numberReady' <<<"$ROLLOUT_J")"
+ds_all_ready <<<"$ROLLOUT_J" || die "P2 E7 daemonset NOT all replicas Ready"
+ok "P2 E7 ALL daemonset replicas Ready"
+$K get pods -o wide | grep node-exporter || true
+NEPOD=$($K get pods -o name | grep node-exporter | head -1 | cut -d/ -f2 || true)
+[ -n "$NEPOD" ] || die "P2 no node-exporter pod found"
+echo "logs $NEPOD (tail 15):"; $K logs "$NEPOD" --tail=15 2>&1 | tail -15 || true
+if $K logs "$NEPOD" --tail=500 2>&1 | grep -qE 'Listening on|listening on'; then
+  ok "P2 node-exporter listening on :9100 (log evidence)"
+else
+  echo "WARN: P2 no 'Listening' line in logs - paste for adjudication"
+fi
+
+section "P3: PATCH 40 - worker prom-multiproc emptyDir + fsGroup 10001 (supersedes 25)"
+PRE_J=$($K get deploy fraud-platform-worker -o json) || die "P3: cannot read live object"
+echo "live volumes BEFORE: $(jq -c '.spec.template.spec.volumes // []' <<<"$PRE_J") | mounts BEFORE: $(jq -c '.spec.template.spec.containers[0].volumeMounts // []' <<<"$PRE_J") | pod securityContext BEFORE: $(jq -c '.spec.template.spec.securityContext // null' <<<"$PRE_J")"
+wk_pre_ok <<<"$PRE_J" || die "P3 PRE-STATE MISMATCH - expected no volumes, no mounts, no pod securityContext (validated base has none) - STOP"
+$K patch deployment fraud-platform-worker --type=strategic --patch-file "$DIR/40-u8-worker-prom-multiproc-v2.patch.yaml" \
+  || die "P3 kubectl patch command failed"
+POST_J=$($K get deploy fraud-platform-worker -o json) || die "P3: cannot read post-patch object"
+echo "live volumes AFTER: $(jq -c '.spec.template.spec.volumes' <<<"$POST_J") | mounts AFTER: $(jq -c '.spec.template.spec.containers[0].volumeMounts' <<<"$POST_J") | pod securityContext AFTER: $(jq -c '.spec.template.spec.securityContext' <<<"$POST_J")"
+wk_post_ok <<<"$POST_J" || die "P3 E5 RENDERED-DIFF MISMATCH - expected EXACTLY prom-multiproc emptyDir volume, mountPath /tmp/prom-multiproc, pod securityContext {\"fsGroup\":10001} (jq structural check failed) - STOP"
+EXP_SPEC=$(wk_expected_spec <<<"$PRE_J") || die "P3: canonical-JSON expected-spec transform failed - STOP"
+POST_SPEC=$(canon_spec <<<"$POST_J") || die "P3: canonical-JSON post-spec read failed - STOP"
+[ "$POST_SPEC" = "$EXP_SPEC" ] || die "P3 E8 COMPLETE-DIFF FAILED - canonical JSON proves unrelated fields changed beyond volume+mount+fsGroup - STOP"
+ok "P3 E8 COMPLETE intended diff verified (canonical JSON): ONLY volume + mount + pod fsGroup 10001 added"
+$K rollout status deployment/fraud-platform-worker --timeout=300s || die "P3 rollout did not complete"
+ROLLOUT_J=$($K get deploy fraud-platform-worker -o json) || die "P3: cannot read rolled-out object"
+echo "replicas: $(jq -r '.spec.replicas' <<<"$ROLLOUT_J") | ready: $(jq -r '.status.readyReplicas // 0' <<<"$ROLLOUT_J")"
+all_ready <<<"$ROLLOUT_J" || die "P3 E7 NOT all replicas Ready"
+WPODS=$($K get pods --no-headers | grep 'fraud-platform-worker-' || true)
+[ -n "$WPODS" ] || die "P3 no worker pods listed"
+echo "worker pods:"; echo "$WPODS"
+if echo "$WPODS" | grep -qE 'ImagePullBackOff|ErrImagePull|CrashLoopBackOff|Error|Pending|Evicted'; then die "P3 unhealthy pod state"; fi
+ok "P3 E7 ALL worker replicas Ready"
+echo "write test as container user (must be UID 10001):"
+if $K exec deployment/fraud-platform-worker -- sh -c 'id; id | grep -q "uid=10001(" || exit 9; touch /tmp/prom-multiproc/.w40 || exit 10; echo WRITE_OK_UID_10001; rm -f /tmp/prom-multiproc/.w40'; then
+  ok "P3 E5 /tmp/prom-multiproc WRITABLE as UID 10001 - verified live"
+else
+  die "P3 E5 WRITE TEST FAILED - UID 10001 cannot write /tmp/prom-multiproc - STOP (do not improvise)"
+fi
+echo "logs (tail 20):"; $K logs deployment/fraud-platform-worker --tail=20 2>&1 | tail -20 || true
+
+section "P4: PATCH 41 - beat tmp emptyDir (supersedes 26; beat base already has fsGroup 10001)"
+PRE_J=$($K get deploy fraud-platform-beat -o json) || die "P4: cannot read live object"
+echo "live volumes BEFORE: $(jq -c '.spec.template.spec.volumes // []' <<<"$PRE_J") | mounts BEFORE: $(jq -c '.spec.template.spec.containers[0].volumeMounts // []' <<<"$PRE_J") | pod securityContext BEFORE: $(jq -c '.spec.template.spec.securityContext // null' <<<"$PRE_J")"
+bt_pre_ok <<<"$PRE_J" || die "P4 PRE-STATE MISMATCH - expected no volumes, no mounts, and pod securityContext EXACTLY {\"fsGroup\":10001} (validated base) - STOP"
+$K patch deployment fraud-platform-beat --type=strategic --patch-file "$DIR/41-u8-beat-tmp-v2.patch.yaml" \
+  || die "P4 kubectl patch command failed"
+POST_J=$($K get deploy fraud-platform-beat -o json) || die "P4: cannot read post-patch object"
+echo "live volumes AFTER: $(jq -c '.spec.template.spec.volumes' <<<"$POST_J") | mounts AFTER: $(jq -c '.spec.template.spec.containers[0].volumeMounts' <<<"$POST_J") | pod securityContext AFTER: $(jq -c '.spec.template.spec.securityContext' <<<"$POST_J")"
+bt_post_ok <<<"$POST_J" || die "P4 E5 RENDERED-DIFF MISMATCH - expected EXACTLY beat-tmp emptyDir volume, mountPath /tmp, pod securityContext {\"fsGroup\":10001} (jq structural check failed) - STOP"
+EXP_SPEC=$(bt_expected_spec <<<"$PRE_J") || die "P4: canonical-JSON expected-spec transform failed - STOP"
+POST_SPEC=$(canon_spec <<<"$POST_J") || die "P4: canonical-JSON post-spec read failed - STOP"
+[ "$POST_SPEC" = "$EXP_SPEC" ] || die "P4 E8 COMPLETE-DIFF FAILED - canonical JSON proves unrelated fields changed beyond volume+mount - STOP"
+ok "P4 E8 COMPLETE intended diff verified (canonical JSON): ONLY volume + mount added (fsGroup 10001 already in base, unchanged)"
+$K rollout status deployment/fraud-platform-beat --timeout=300s || die "P4 rollout did not complete"
+ROLLOUT_J=$($K get deploy fraud-platform-beat -o json) || die "P4: cannot read rolled-out object"
+echo "replicas: $(jq -r '.spec.replicas' <<<"$ROLLOUT_J") | ready: $(jq -r '.status.readyReplicas // 0' <<<"$ROLLOUT_J")"
+all_ready <<<"$ROLLOUT_J" || die "P4 E7 NOT all replicas Ready"
+BPODS=$($K get pods --no-headers | grep 'fraud-platform-beat-' || true)
+[ -n "$BPODS" ] || die "P4 no beat pods listed"
+echo "beat pods:"; echo "$BPODS"
+if echo "$BPODS" | grep -qE 'ImagePullBackOff|ErrImagePull|CrashLoopBackOff|Error|Pending|Evicted'; then die "P4 unhealthy pod state"; fi
+ok "P4 E7 ALL beat replicas Ready"
+echo "write test as container user (must be UID 10001):"
+if $K exec deployment/fraud-platform-beat -- sh -c 'id; id | grep -q "uid=10001(" || exit 9; touch /tmp/.w40 || exit 10; echo WRITE_OK_UID_10001; rm -f /tmp/.w40'; then
+  ok "P4 E5 /tmp WRITABLE as UID 10001 - verified live"
+else
+  die "P4 E5 WRITE TEST FAILED - UID 10001 cannot write /tmp - STOP (do not improvise)"
+fi
+echo "schedule file check:"; $K exec deployment/fraud-platform-beat -- ls -l /tmp/celerybeat-schedule 2>&1 || echo "NOTE: schedule file may take one beat cycle to appear - check logs"
+echo "logs (tail 20):"; $K logs deployment/fraud-platform-beat --tail=20 2>&1 | tail -20 || true
+
+section "FINAL GATES"
+GEN_J=$($K get deploy fraud-platform-transaction-generator -o json 2>/dev/null) || die "FINAL: transaction-generator deployment MISSING or unreadable - STOP"
+gen_zero <<<"$GEN_J" || die "FINAL: transaction-generator replicas = '$(jq -r '.spec.replicas' <<<"$GEN_J")' - must remain 0 - STOP"
+ok "transaction-generator still present, replicas exactly 0 (E3 re-verified)"
+echo "namespace pod summary:"; $K get pods
+echo "events:"; $K get events --sort-by=.lastTimestamp 2>/dev/null | tail -15 || true
+echo
+echo "##### P1-P4 (31 -> 29 -> 40 -> 41) EXECUTION TRANSCRIPT COMPLETE - paste this ENTIRE output (or attach $LOG) into the session for adjudication. #####"

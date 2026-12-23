@@ -1,0 +1,20 @@
+# 26-u8-beat-tmp.patch.yaml - RC-007/F3 (2026-12-22)
+# Failure: celerybeat-schedule permission denied (UID 10001, readOnlyRootFilesystem; base pod
+# fsGroup 10001 alone is insufficient for /tmp on a read-only root fs).
+# Root cause CONFIRMED: base 04-worker-deployment.yaml beat container has no volumes/mounts.
+# Fix: emptyDir at /tmp. Note: celerybeat-schedule becomes ephemeral (recreated per pod) - accepted,
+# it is scheduler state only. No PVC involved. Idempotent with overlay v4.
+# Apply (ONLY after approval, per the resource plan):
+#   kubectl -n fraud-platform patch deployment fraud-platform-beat --type=strategic --patch-file 26-u8-beat-tmp.patch.yaml
+# Rollback: kubectl -n fraud-platform rollout undo deployment/fraud-platform-beat
+spec:
+  template:
+    spec:
+      containers:
+      - name: beat
+        volumeMounts:
+        - name: beat-tmp
+          mountPath: /tmp
+      volumes:
+      - name: beat-tmp
+        emptyDir: {}

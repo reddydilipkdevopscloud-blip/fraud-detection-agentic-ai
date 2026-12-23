@@ -1,0 +1,17 @@
+# 31-u8-postgres-exporter-image.patch.yaml - RC-007/F7 (2026-12-22)
+# P0 evidence: ImagePullBackOff with waiting reason insufficient_scope; deployed image
+# prometheuscommunity/postgres_exporter:v0.15.0 (underscore repo not pullable); the publisher's
+# canonical Docker Hub repository is prometheuscommunity/postgres-exporter and v0.15.0 exists there.
+# Fix: repository spelling correction ONLY - tag v0.15.0 preserved exactly; no other field changes.
+# Resolves to docker.io/prometheuscommunity/postgres-exporter:v0.15.0 on pull.
+# DURABILITY NOTE: overlay v4 does NOT carry this fix - an overlay v5 entry is REQUIRED before any
+# future kustomize apply, or the base underscore image would be re-applied.
+# Apply (ONLY after approval):
+#   kubectl -n fraud-platform patch deployment fraud-platform-postgres-exporter --type=strategic #     --patch-file 31-u8-postgres-exporter-image.patch.yaml
+# Rollback: kubectl -n fraud-platform rollout undo deployment/fraud-platform-postgres-exporter
+spec:
+  template:
+    spec:
+      containers:
+      - name: postgres-exporter
+        image: prometheuscommunity/postgres-exporter:v0.15.0

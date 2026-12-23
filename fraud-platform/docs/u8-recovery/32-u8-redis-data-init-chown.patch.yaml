@@ -1,0 +1,22 @@
+# 32-u8-redis-data-init-chown.patch.yaml - RC-007/F1 rev2 (2026-12-22) - SUPERSEDES patch 24 (fsGroup: WITHDRAWN)
+# P0 evidence: EBS CSI fsGroupPolicy=ReadWriteOnceWithFSType -> any pod-level fsGroup makes kubelet
+# recursively chown+chmod the ENTIRE volume at mount (SetVolumeOwnership). fsGroup patches withdrawn.
+# NON-RECURSIVE alternative: one initContainer (runAsUser 0, workload's own image - no new pull)
+# chowns ONLY the mount root and its top-level entries (single-level glob; NO -R, NO find).
+# Data preserved: chown only; nothing deleted, written, or formatted. Ownership changes are bounded
+# to /data and /data/* (Redis AOF layout is flat: appendonlydir holds manifest + incr.aof + base.rdb at one level). The init prints `ls -ln` BEFORE chowning - paste init logs after apply to confirm scope.
+# # Apply (ONLY after approval):
+#   kubectl -n fraud-platform patch deployment fraud-platform-redis --type=strategic --patch-file 32-u8-redis-data-init-chown.patch.yaml
+# Rollback: kubectl -n fraud-platform rollout undo deployment/fraud-platform-redis
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: fix-data-ownership
+        image: redis:7-alpine
+        command: ["sh", "-c", "ls -ln /data /data/* 2>/dev/null; chown 999:999 /data /data/* 2>/dev/null || true"]
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        securityContext:
+          runAsUser: 0

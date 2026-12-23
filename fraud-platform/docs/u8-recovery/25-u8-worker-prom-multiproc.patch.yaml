@@ -1,0 +1,21 @@
+# 25-u8-worker-prom-multiproc.patch.yaml - RC-007/F2 (2026-12-22)
+# Failure: PROMETHEUS_MULTIPROC_DIR=/tmp/prom-multiproc missing/unwritable (UID 10001,
+# readOnlyRootFilesystem). Env var is ALREADY live (per supplied diagnostics) - only the volume is missing.
+# Root cause CONFIRMED: base 04-worker-deployment.yaml has no volumes/mounts; read-only root fs makes
+# /tmp unwritable.
+# Fix: emptyDir volume mounted at /tmp/prom-multiproc (ephemeral by design - multiproc metrics).
+# No PVC involved. Overlay v4 additionally carries env+port 9808 idempotently for later kustomize apply.
+# Apply (ONLY after approval, per the resource plan):
+#   kubectl -n fraud-platform patch deployment fraud-platform-worker --type=strategic --patch-file 25-u8-worker-prom-multiproc.patch.yaml
+# Rollback: kubectl -n fraud-platform rollout undo deployment/fraud-platform-worker
+spec:
+  template:
+    spec:
+      containers:
+      - name: worker
+        volumeMounts:
+        - name: prom-multiproc
+          mountPath: /tmp/prom-multiproc
+      volumes:
+      - name: prom-multiproc
+        emptyDir: {}

@@ -1,9 +1,13 @@
 # syntax=docker/dockerfile:1
 # Production image for the fraud platform — one image, several roles:
-#   api:    uvicorn fraud_platform.api.app:app
-#   worker: celery -A fraud_platform.worker.celery_entry worker --concurrency=2
-#   beat:   celery -A fraud_platform.worker.celery_entry beat
-# (docker-compose picks the command per service)
+#   api:       uvicorn fraud_platform.api.app:app
+#   worker:    celery -A fraud_platform.worker.celery_entry worker --concurrency=2
+#   beat:      celery -A fraud_platform.worker.celery_entry beat
+#   producer:  python -m fraud_platform.kafka.produce  (U7.2 generator)
+#   consumer:  python -m fraud_platform.kafka.consume  (U7.2 streaming)
+# (docker-compose and the K8s Deployments pick the command per service.
+# The Kafka entrypoints need confluent_kafka — pinned in
+# requirements-prod.txt since 2026-12-13, so nothing else changes here.)
 
 FROM python:3.12-slim AS base
 

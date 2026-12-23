@@ -1,0 +1,9 @@
+# U8-KAFKA-RECOVERY-001 exporter fix
+# source (verified pullable upstream): danielqsj/kafka-exporter:v1.12.0  digest sha256:c3e9a1ee6bdaea3f912e59d6faf2acde71264fa6182823bdd4626dd67fbc3451
+# old (NotFound on Docker Hub): danielqsj/kafka-exporter:v1.57.0
+# mirror target: 962988651480.dkr.ecr.ap-southeast-2.amazonaws.com/fraud-platform:kafka-exporter-v1.12.0
+docker pull danielqsj/kafka-exporter:v1.12.0
+docker tag danielqsj/kafka-exporter:v1.12.0 962988651480.dkr.ecr.ap-southeast-2.amazonaws.com/fraud-platform:kafka-exporter-v1.12.0
+aws --profile fraud-platform-new ecr get-login-password --region ap-southeast-2 | docker login --username AWS --password-stdin 962988651480.dkr.ecr.ap-southeast-2.amazonaws.com
+docker push 962988651480.dkr.ecr.ap-southeast-2.amazonaws.com/fraud-platform:kafka-exporter-v1.12.0
+kubectl -n fraud-platform set image deployment/fraud-platform-kafka-exporter kafka-exporter=962988651480.dkr.ecr.ap-southeast-2.amazonaws.com/fraud-platform:kafka-exporter-v1.12.0

@@ -1,0 +1,13 @@
+--- a/deploy/k8s/eks/11-kafka.yaml (deployed: 01-11-kafka-fixed.yaml)
++++ b/deploy/k8s/eks/11-kafka.yaml (corrected: 06-11-kafka-kraft-fixed.yaml)
+@@ -180,8 +180,8 @@
+             - name: KAFKA_CLUSTER_ID
+               value: "5L6g3nShT-eMCtK--X86sw"
+             - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+-              value: "1@fraud-platform-kafka-0.kafka-headless:29093,2@fraud-platform-kafka-1.kafka-headless:29093,3@fraud-platform-kafka-2.kafka-headless:29093"
+-            - name: KAFKA_CONTROLLER_LISTENER_NAME
++              value: "0@fraud-platform-kafka-0.kafka-headless:29093,1@fraud-platform-kafka-1.kafka-headless:29093,2@fraud-platform-kafka-2.kafka-headless:29093"
++            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+               value: CONTROLLER
+             - name: KAFKA_INTER_BROKER_LISTENER_NAME
+               value: PLAINTEXT

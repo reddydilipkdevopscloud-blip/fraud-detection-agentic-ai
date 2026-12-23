@@ -1,0 +1,18 @@
+# 21-u8-kafka2-sts-correction.yaml - RC-006 minimal JSON6902 patch (2026-12-22)
+# Target: StatefulSet/fraud-platform-kafka (ns fraud-platform), container 'kafka', env indexes verified
+# against the broken-original manifest the live STS currently runs (repo eks/11-kafka.yaml sha256 2f5e325b...).
+# Root cause fix: (1) singular KAFKA_CONTROLLER_LISTENER_NAME does not map to the Kafka 3.9 property
+# controller.listener.names (plural) -> rename IN PLACE (index preserved, so the restored pod template
+# matches the previously-applied corrected revision hash and healthy kafka-0/1 are NOT restarted).
+# (2) quorum voters restored to the set the healthy quorum runs (hostname-derived NODE_IDs 0/1/2).
+# Use ONLY after explicit approval (see 22-u8-kafka2-root-cause-and-recovery.md section 5):
+#   kubectl -n fraud-platform patch statefulset fraud-platform-kafka --type=json \
+#     --patch-file 21-u8-kafka2-sts-correction.yaml
+# Pre-check (E2, read-only): env entry at index 3 MUST be KAFKA_CONTROLLER_LISTENER_NAME and
+# at index 2 MUST be KAFKA_CONTROLLER_QUORUM_VOTERS - else STOP and use the fallback patch (doc 22 s6).
+- op: replace
+  path: /spec/template/spec/containers/0/env/3/name
+  value: KAFKA_CONTROLLER_LISTENER_NAMES
+- op: replace
+  path: /spec/template/spec/containers/0/env/2/value
+  value: "0@fraud-platform-kafka-0.kafka-headless:29093,1@fraud-platform-kafka-1.kafka-headless:29093,2@fraud-platform-kafka-2.kafka-headless:29093"

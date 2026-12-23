@@ -1,0 +1,15 @@
+# 27-u8-prometheus-fsgroup.patch.yaml - RC-007/F4 (2026-12-22)
+# Failure: /prometheus/queries.active permission denied (PVC prometheus-data).
+# Root cause CONFIRMED: base 13-monitoring.yaml pod template has NO securityContext; prom/prometheus:v3.1.0
+# runs uid 65534; prometheus-data (RWO, gp3, 10Gi) files not group-writable by 65534.
+# Fix: fsGroup 65534 -> kubelet ownership sync at mount (one-time pass over 10Gi may delay first start).
+# TSDB blocks preserved; queries.active is a runtime lock file. NO manual chown; NO PVC mutation.
+# Idempotent with overlay v4.
+# Apply (ONLY after approval, per the resource plan):
+#   kubectl -n fraud-platform patch deployment fraud-platform-prometheus --type=strategic --patch-file 27-u8-prometheus-fsgroup.patch.yaml
+# Rollback: kubectl -n fraud-platform rollout undo deployment/fraud-platform-prometheus
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 65534

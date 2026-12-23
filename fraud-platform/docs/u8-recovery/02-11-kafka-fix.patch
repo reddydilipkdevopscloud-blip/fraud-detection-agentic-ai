@@ -1,0 +1,26 @@
+--- a/fraud-platform/deploy/k8s/eks/11-kafka.yaml
++++ b/fraud-platform/deploy/k8s/eks/11-kafka.yaml
+@@ -67,7 +67,13 @@
+ spec:
+   replicas: 3
+   serviceName: kafka-headless
+-  podManagementPolicy: OrderedReady
++  # KRaft fix (U8-KAFKA-RECOVERY-001): OrderedReady deadlocks a fresh
++  # 3-voter quorum - kafka-1/2 are never created until kafka-0 is Ready,
++  # and kafka-0 can never be Ready without a 2-of-3 controller quorum
++  # (UnknownHostException on voter DNS = exactly that state). Parallel
++  # creates all three ordinal pods together; PVCs remain per-ordinal
++  # and are never deleted by this change.
++  podManagementPolicy: Parallel
+   selector:
+     matchLabels:
+       app.kubernetes.io/name: fraud-platform
+@@ -302,7 +308,7 @@
+                     values: ["ng-general-2"]
+       containers:
+         - name: kafka-exporter
+-          image: danielqsj/kafka-exporter:v1.57.0
++          image: 962988651480.dkr.ecr.ap-southeast-2.amazonaws.com/fraud-platform:kafka-exporter-v1.12.0
+           env:
+             - name: KAFKA_SERVERS
+               value: "fraud-platform-kafka-0.kafka-headless:9092,fraud-platform-kafka-1.kafka-headless:9092,fraud-platform-kafka-2.kafka-headless:9092"

@@ -1,0 +1,21 @@
+# 41-u8-beat-tmp-v2.patch.yaml (2026-12-22) - RC-007 P4, SUPERSEDES patch 26
+# Target: deployment/fraud-platform-beat (targeted kubectl patch --type=strategic).
+# D5 correction: emptyDir alone is insufficient (root:root 0755, UID 10001 cannot write;
+# celerybeat-schedule at /tmp must be writable by UID 10001).
+# Adds: emptyDir beat-tmp @ /tmp (volume + mount) AND pod-level securityContext
+#       fsGroup: 10001 (supplementary group grants write to the emptyDir).
+# Safety: beat pods mount NO PVCs (verified) - fsGroup affects ONLY this emptyDir;
+#         merges into existing pod securityContext, other keys preserved.
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: beat
+          volumeMounts:
+            - name: beat-tmp
+              mountPath: /tmp
+      volumes:
+        - name: beat-tmp
+          emptyDir: {}

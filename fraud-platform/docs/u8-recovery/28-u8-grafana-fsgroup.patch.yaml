@@ -1,0 +1,14 @@
+# 28-u8-grafana-fsgroup.patch.yaml - RC-007/F5 (2026-12-22)
+# Failure: /var/lib/grafana not writable (PVC grafana-data).
+# Root cause CONFIRMED: base 13-monitoring.yaml pod template has NO securityContext; grafana/grafana:11.4.0
+# runs uid 472; grafana-data (RWO, gp3, 5Gi) not group-writable by 472.
+# Fix: fsGroup 472 -> kubelet ownership sync at mount. Grafana sqlite DB + provisioning preserved.
+# NO manual chown; NO PVC mutation. Idempotent with overlay v4.
+# Apply (ONLY after approval, per the resource plan):
+#   kubectl -n fraud-platform patch deployment fraud-platform-grafana --type=strategic --patch-file 28-u8-grafana-fsgroup.patch.yaml
+# Rollback: kubectl -n fraud-platform rollout undo deployment/fraud-platform-grafana
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 472

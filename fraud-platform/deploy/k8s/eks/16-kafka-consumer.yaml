@@ -1,0 +1,126 @@
+# U7.2 Kafka consumer — drains fraud.transactions.raw into the EXISTING
+# pipeline. Runs the production entrypoint
+#   python -m fraud_platform.kafka.consume
+# (ConfluentKafkaSource with manual commits -> KafkaTransactionConsumer ->
+# HttpApiTransactionSink POST /v1/transactions on fraud-platform-api ->
+# outbox -> dispatcher -> Redis/Celery -> scoring -> decision -> LangGraph
+# -> HITL -> PostgreSQL audit). No fraud logic is reimplemented here.
+#
+# FRAUD_KAFKA_ENABLED is scoped to THIS workload only (explicit env beats
+# the ConfigMap's "false"): api/worker/beat keep running unchanged.
+#
+# Credentials: FRAUD_API_KEYS + FRAUD_DATABASE_URL come from the
+# fraud-platform-secrets Secret via envFrom (never argv — arguments leak
+# into process listings).
+#
+# Rolling update with maxUnavailable 0: the consumer commits offsets only
+# after the sink 2xx/dead-letter, so a second pod starting during a deploy
+# simply rejoins the group fraud-transaction-consumer and rebalances.
+# SIGTERM triggers graceful stop (drain poll batch, flush DLQ publisher,
+# JSON summary); terminationGracePeriodSeconds gives it 60s.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-platform-kafka-consumer
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: kafka-consumer
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: kafka-consumer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-platform
+        app.kubernetes.io/component: kafka-consumer
+    spec:
+      serviceAccountName: fraud-platform
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: kafka-consumer
+          image: fraud-platform:latest  # kustomize overrides with the pinned digest
+          command: ["python", "-m", "fraud_platform.kafka.consume"]
+          ports:
+            - containerPort: 9810
+              name: metrics
+              protocol: TCP
+          env:
+            - name: FRAUD_KAFKA_ENABLED
+              value: "true"  # scoped to this workload ONLY (see header)
+          envFrom:
+            - configMapRef:
+                name: fraud-platform-config
+            - secretRef:
+                name: fraud-platform-secrets
+          livenessProbe:
+            httpGet: { path: /healthz, port: metrics }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            httpGet: { path: /healthz, port: metrics }
+            periodSeconds: 5
+            failureThreshold: 30  # cold start may wait on the Kafka group join
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            readOnlyRootFilesystem: true
+---
+# The consumer's HttpApiTransactionSink POSTs every transaction to
+# http://fraud-platform-api/v1/transactions. The API is default-deny
+# ingress (07) with allows only for ingress-nginx and Prometheus scrapes
+# — this rule admits the consumer pods on the API port (additive to those).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-ingress-from-kafka-consumer
+  namespace: fraud-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: kafka-consumer
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+# Prometheus scrapes the consumer's /metrics
+# (fraud_kafka_consumer_* incl. committed offsets + DLQ counters).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-consumer-scrape
+  namespace: fraud-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: kafka-consumer
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: prometheus
+      ports:
+        - protocol: TCP
+          port: 9810

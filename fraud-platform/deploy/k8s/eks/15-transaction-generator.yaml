@@ -1,0 +1,109 @@
+# U7.2 transaction generator — synthetic PaySim-shaped traffic into the
+# EXISTING fraud.transactions.raw topic. Runs the production entrypoint
+#   python -m fraud_platform.kafka.produce --source synthetic
+# (SyntheticTransactionGenerator -> KafkaTransactionProducer ->
+# ConfluentKafkaTransport with acks=all/idempotence; batch-flush cursors
+# under /tmp/fraud-kafka-cursors make restarts resume, and deterministic
+# ids make any duplicate delivery idempotent at the API).
+#
+# FRAUD_KAFKA_ENABLED is scoped to THIS workload only (explicit env beats
+# the ConfigMap's "false"): the api/worker/beat pods keep running with
+# kafka disabled until their consumer/bridge wiring is approved.
+#
+# Recreate strategy: one generator writer at a time (rolling two writers
+# double-publishes waves — harmless because of deterministic ids, but
+# noisy). SIGTERM triggers the entrypoint's graceful stop (finish wave,
+# flush, print JSON summary) — terminationGracePeriodSeconds gives it 60s.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-platform-transaction-generator
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: transaction-generator
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: transaction-generator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-platform
+        app.kubernetes.io/component: transaction-generator
+    spec:
+      serviceAccountName: fraud-platform
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: transaction-generator
+          image: fraud-platform:latest  # kustomize overrides with the pinned digest
+          command:
+            [
+              "python", "-m", "fraud_platform.kafka.produce",
+              "--source", "synthetic",
+              "--rate", "medium",       # 25 tps preset (low=5 high=100)
+              "--run-id", "SYNTH",      # wave ids SYNTH-<seed>-wNNNNNN
+            ]
+          ports:
+            - containerPort: 9810
+              name: metrics
+              protocol: TCP
+          env:
+            - name: FRAUD_KAFKA_ENABLED
+              value: "true"  # scoped to this workload ONLY (see header)
+          envFrom:
+            - configMapRef:
+                name: fraud-platform-config
+            - secretRef:
+                name: fraud-platform-secrets
+          livenessProbe:
+            httpGet: { path: /healthz, port: metrics }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            httpGet: { path: /healthz, port: metrics }
+            periodSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: 500m, memory: 512Mi }
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+            seccompProfile: { type: RuntimeDefault }
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp  # cursor checkpoints land under /tmp/fraud-kafka-cursors
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+# Prometheus scrapes the generator's /metrics (fraud_kafka_producer_*).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus-generator-scrape
+  namespace: fraud-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: transaction-generator
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: prometheus
+      ports:
+        - protocol: TCP
+          port: 9810

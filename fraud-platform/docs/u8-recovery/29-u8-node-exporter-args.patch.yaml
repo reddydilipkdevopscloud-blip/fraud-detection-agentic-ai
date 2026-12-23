@@ -1,0 +1,20 @@
+# 29-u8-node-exporter-args.patch.yaml - RC-007/F6 (2026-12-22)
+# Failure: node-exporter flags configured under command instead of args - command overrides the
+# image ENTRYPOINT (/bin/node_exporter), so the container tries to exec a flag string and cannot start.
+# Root cause CONFIRMED: base eks/13-monitoring.yaml DaemonSet has command=[flags] and NO args.
+# Fix: REMOVE command (strategic-merge null = delete) and set args=[flags] - ENTRYPOINT is then taken
+# from the image and args override CMD. hostPath mounts, ports, image untouched.
+# Idempotent with overlay v4 (JSON6902 equivalent).
+# Apply (ONLY after approval, per the resource plan):
+#   kubectl -n fraud-platform patch daemonset fraud-platform-node-exporter --type=strategic --patch-file 29-u8-node-exporter-args.patch.yaml
+# Rollback: kubectl -n fraud-platform rollout undo daemonset/fraud-platform-node-exporter
+spec:
+  template:
+    spec:
+      containers:
+      - name: node-exporter
+        command: null
+        args:
+        - --path.procfs=/host/proc
+        - --path.sysfs=/host/sys
+        - --path.rootfs=/rootfs

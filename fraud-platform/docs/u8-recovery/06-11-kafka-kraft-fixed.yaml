@@ -1,0 +1,336 @@
+# Kafka — EKS port of the repo's ISOLATED three-broker KRaft HA cluster
+# (deploy/docker/docker-compose.kafka-ha.yml). Broker image (apache/kafka
+# 3.9.0), the fixed 22-char cluster id, the RF=3 / min.insync.replicas=2
+# HA contract and the auto-create-topics-disabled policy are all
+# compose-verbatim. Differences required by Kubernetes:
+#   * NODE_ID and the advertised listener derive from the StatefulSet
+#     ordinal (HOSTNAME) — set in the shell wrapper before the image's
+#     own entrypoint (/etc/kafka/docker/run) converts KAFKA_* env to config.
+#   * Disposable compose storage becomes a PVC per broker (10Gi, gp3).
+#     ext4 volume roots carry a mkfs-created lost+found that Kafka 3.9
+#     LogManager rejects fatally at startup, so an init container removes
+#     it via rmdir (empty-only: fsck-recovered content is never deleted —
+#     the init fails loudly instead).
+#   * Heap capped to fit the node budget (default 1G would exceed limits).
+#
+# App-side status (honest): the kafka runtime (consumer, platform-event
+# bridge) has NO production entrypoint in the image today — it is invoked
+# by tests and live-validation tooling. Deploying brokers + topics makes
+# the platform Kafka-READY; flipping FRAUD_KAFKA_ENABLED=true is a separate
+# operator decision gated on app-side wiring being approved.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-headless
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: kafka
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: kafka
+  ports:
+    - port: 9092
+      name: plaintext
+---
+# Client bootstrap Service: any broker answers metadata requests, so one
+# ClusterIP service is enough. FRAUD_KAFKA_BOOTSTRAP_SERVERS (kustomize
+# ConfigMap patch) points here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: kafka
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: kafka
+  ports:
+    - port: 9092
+      targetPort: plaintext
+      name: plaintext
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: fraud-platform-kafka
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: kafka
+spec:
+  replicas: 3
+  serviceName: kafka-headless
+  # KRaft fix (U8-KAFKA-RECOVERY-001): OrderedReady deadlocks a fresh
+  # 3-voter quorum - kafka-1/2 are never created until kafka-0 is Ready,
+  # and kafka-0 can never be Ready without a 2-of-3 controller quorum
+  # (UnknownHostException on voter DNS = exactly that state). Parallel
+  # creates all three ordinal pods together; PVCs remain per-ordinal
+  # and are never deleted by this change.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: kafka
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-platform
+        app.kubernetes.io/component: kafka
+    spec:
+      terminationGracePeriodSeconds: 60
+      # SCHEDULING (one broker per node preferred):
+      #   * 3 nodes in ng-general-2 -> topologySpread maxSkew=1 on hostname
+      #     spreads the 3 brokers 1/1/1; losing ANY single node leaves 2
+      #     brokers = KRaft quorum (2 of 3 voters) + min.insync.replicas=2
+      #     still satisfied (writes with acks=all survive).
+      #   * 2 nodes ONLY -> pods spread 2/1 (soft constraint, pods still
+      #     schedule). Losing the node that hosts TWO brokers leaves 1
+      #     broker: quorum LOST (cluster unavailable until it returns) and
+      #     minISR=2 unsatisfiable. With 2 nodes accept this degraded
+      #     availability or keep ng-general-2 at 3 nodes (recommended).
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: fraud-platform
+              app.kubernetes.io/component: kafka
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: fraud-platform
+                    app.kubernetes.io/component: kafka
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: eks.amazonaws.com/nodegroup
+                    operator: In
+                    values: ["ng-general-2"]
+              - matchExpressions:
+                  - key: alpha.eksctl.io/nodegroup-name
+                    operator: In
+                    values: ["ng-general-2"]
+      initContainers:
+        # ext4 (gp3) volume roots carry a mkfs-created lost+found. Mounted
+        # directly at KAFKA_LOG_DIRS it kills LogManager on startup
+        # (KafkaException: Found directory /var/lib/kafka/data/lost+found).
+        # rmdir removes it ONLY when empty — if fsck ever parked files
+        # there, this init fails loudly and NOTHING is deleted.
+        - name: remove-lost-found
+          image: apache/kafka:3.9.0   # same image as the broker: no new pull
+          command:
+            - /bin/bash
+            - -ec
+            - |
+              D=/var/lib/kafka/data
+              echo "init: volume contents before:"; ls -la "$D"
+              if [ -d "$D/lost+found" ]; then
+                if ! rmdir "$D/lost+found"; then
+                  echo "FATAL: lost+found not empty or not removable - preserving it; manual review required"
+                  exit 1
+                fi
+                echo "init: removed empty lost+found"
+              else
+                echo "init: no lost+found present"
+              fi
+              echo "init: volume contents after:"; ls -la "$D"
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka/data
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            allowPrivilegeEscalation: false
+      containers:
+        - name: kafka
+          image: apache/kafka:3.9.0   # pinned by the repo compose files
+          command:
+            - /bin/bash
+            - -ec
+            - |
+              NODE_ID="${HOSTNAME##*-}"
+              export KAFKA_NODE_ID="${NODE_ID}"
+              export KAFKA_ADVERTISED_LISTENERS="PLAINTEXT://fraud-platform-kafka-${NODE_ID}.kafka-headless.fraud-platform.svc.cluster.local:9092"
+              echo "KRaft broker starting: node=${NODE_ID} advertised=${KAFKA_ADVERTISED_LISTENERS}"
+              exec /etc/kafka/docker/run
+          ports:
+            - containerPort: 9092
+              name: plaintext
+            - containerPort: 29093
+              name: controller
+          env:
+            - name: KAFKA_PROCESS_ROLES
+              value: broker,controller
+            # ONE fixed cluster id shared by all brokers (compose-verbatim;
+            # a random per-broker id can never form a single KRaft quorum).
+            - name: KAFKA_CLUSTER_ID
+              value: "5L6g3nShT-eMCtK--X86sw"
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: "0@fraud-platform-kafka-0.kafka-headless:29093,1@fraud-platform-kafka-1.kafka-headless:29093,2@fraud-platform-kafka-2.kafka-headless:29093"
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: CONTROLLER
+            - name: KAFKA_INTER_BROKER_LISTENER_NAME
+              value: PLAINTEXT
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT"
+            - name: KAFKA_LISTENERS
+              value: "PLAINTEXT://:9092,CONTROLLER://:29093"
+            - name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS
+              value: "0"
+            # --- HA contract (compose-verbatim) ---
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "3"
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: "3"
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: "2"
+            - name: KAFKA_DEFAULT_REPLICATION_FACTOR
+              value: "3"
+            - name: KAFKA_MIN_INSYNC_REPLICAS
+              value: "2"
+            - name: KAFKA_NUM_PARTITIONS
+              value: "6"
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "false"
+            - name: KAFKA_LOG_DIRS
+              value: /var/lib/kafka/data
+            - name: KAFKA_HEAP_OPTS
+              value: "-Xmx512m -Xms256m"
+          readinessProbe:
+            exec:
+              command: ["/bin/bash", "-ec", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+            initialDelaySeconds: 20
+            periodSeconds: 10
+            timeoutSeconds: 10
+            failureThreshold: 12
+          livenessProbe:
+            exec:
+              command: ["/bin/bash", "-ec", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+            initialDelaySeconds: 60
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          resources:
+            requests: { cpu: 200m, memory: 768Mi }
+            limits: { cpu: "1", memory: 1Gi }
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka/data
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000        # `appuser` in the apache/kafka image
+            allowPrivilegeEscalation: false
+      securityContext:
+        fsGroup: 1000             # PVC write access for the non-root broker
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: gp3
+        resources:
+          requests:
+            storage: 10Gi
+---
+# Default-deny ingress (07) blocks everything not explicitly allowed:
+# broker/client traffic from this namespace's workloads (includes the
+# kafka-exporter below and any future app-side consumer).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kafka-ingress
+  namespace: fraud-platform
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: kafka
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fraud-platform
+      ports:
+        - protocol: TCP
+          port: 9092
+        - protocol: TCP
+          port: 29093
+---
+# U7.2 broker-level telemetry (compose parity: danielqsj/kafka-exporter in
+# the kafka-ha compose, scraping the inter-broker PLAINTEXT listener).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-platform-kafka-exporter
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/name: fraud-platform
+    app.kubernetes.io/component: kafka-exporter
+    app.kubernetes.io/part-of: fraud-monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: kafka-exporter
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: fraud-platform
+        app.kubernetes.io/component: kafka-exporter
+        app.kubernetes.io/part-of: fraud-monitoring
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: eks.amazonaws.com/nodegroup
+                    operator: In
+                    values: ["ng-general-2"]
+              - matchExpressions:
+                  - key: alpha.eksctl.io/nodegroup-name
+                    operator: In
+                    values: ["ng-general-2"]
+      containers:
+        - name: kafka-exporter
+          image: 962988651480.dkr.ecr.ap-southeast-2.amazonaws.com/fraud-platform:kafka-exporter-v1.12.0
+          env:
+            - name: KAFKA_SERVERS
+              value: "fraud-platform-kafka-0.kafka-headless:9092,fraud-platform-kafka-1.kafka-headless:9092,fraud-platform-kafka-2.kafka-headless:9092"
+          ports:
+            - containerPort: 9308
+              name: metrics
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 250m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-exporter
+  namespace: fraud-platform
+  labels:
+    app.kubernetes.io/component: kafka-exporter
+    app.kubernetes.io/part-of: fraud-monitoring
+spec:
+  selector:
+    app.kubernetes.io/component: kafka-exporter
+  ports:
+    - port: 9308
+      targetPort: metrics
+      name: metrics

@@ -176,7 +176,12 @@ class Settings(BaseSettings):
     # re-created with explicit approval.
     scoring_provider: str = "mock"
     model_serving_endpoint: str = "fraud-detection-serving"
-    model_timeout_seconds: float = 10.0
+    # U7.3 (2026-12-19): 60s per attempt — with scale_to_zero_enabled the
+    # endpoint can be cold; the observed cold start (~75s) exceeded the
+    # previous 10s envelope. The factory (scoring/provider.py) passes this
+    # value explicitly to ServingModelProvider, so this default AND the
+    # constructor default must agree (both 60.0).
+    model_timeout_seconds: float = 60.0
     model_max_retries: int = 3
     # Circuit breaker (see scoring/fallback.py)
     model_breaker_failures: int = 5

@@ -1,0 +1,350 @@
+# v4 (2026-12-22): adds node-exporter command->args fix (RC-007/F6); all other content
+# identical to v3 (sha256 43d9a4dfbfb3c8004eefc7ce30b80207baabeaff7da93c261b0d9acc2a8c32e3).
+# U8 A1 CORRECTED OVERLAY v3 (2026-12-22, validation pass) - save over deploy/k8s/eks/kustomization.yaml
+# v1 sha256 ed7727360093c170151322c6e8c48a6b6b898c4dfc4fc8eebc0813f508ba7a71. v2 adds:
+#   F2 worker prom-multiproc emptyDir mount (dir exists + writable; env PRESERVED via append op)
+#   F3 beat /tmp emptyDir (celerybeat-schedule writable via existing fsGroup 10001)
+#   F4 fsGroup added: redis 999 / prometheus 65534 / grafana 472 - kubelet chowns EXISTING PVCs at
+#      mount; NO PVC/PV delete or reformat. F8 migrate Job + its patches REMOVED (schema verified at
+#      0005_kafka_events; do not blindly rerun). F10 generator pinned replicas 0 (manifest default 1!).
+#   F1 digest placeholder RETAINED (ECR unreachable from session - explicit blocker).
+# STS note (F7): apply produces NO kafka StatefulSet rollout (11-kafka = live spec; svc 'configured' only).
+# V3: -12-kafka-topics-fixed.yaml REMOVED from resources (U8.1 topics COMPLETE + user-verified). Rationale: the
+# completed Job is TTL-managed (ttlSecondsAfterFinished 3600) - if the object was TTL-deleted, a re-apply would
+# RECREATE and rerun the Job (violates the no-rerun directive); if it still exists, Job spec.template is
+# immutable and any drift fails the apply. Topics verification is now a read-only procedure (docs 17/18).
+# The manifest file itself is UNCHANGED and remains in the repo for record/validation.
+# EKS overlay — cluster fraud-platform-sydney (ap-southeast-2, k8s 1.37),
+# namespace fraud-platform. App workloads pin to nodegroup ng-general-2.
+#
+# DELIBERATELY EXCLUDED from resources:
+#   * ../00-namespace.yaml — the namespace already exists in the cluster;
+#     re-applying would add the istio-injection label (Istio presence on
+#     this cluster is unconfirmed).
+#   * ../02-secrets.template.yaml — a TEMPLATE, never a resource. The real
+#     Secrets (fraud-platform-secrets, fraud-platform-postgres,
+#     grafana-admin, prometheus-scraper-key) are created by RUNBOOK.md.
+#   * ../08-ingress-hpa.yaml — replaced by 14-ingress-eks.yaml (the base
+#     Ingress pins the placeholder host fraud.example.com).
+#
+# 10/11/12-postgres/kafka/topics are self-contained so the runbook can
+# bootstrap them standalone (kubectl apply -f) before the first full
+# `kubectl apply -k` starts the app deployments.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Namespace everything the overlay emits (including configMapGenerator
+# output, which otherwise carries no namespace and would be applied to
+# kubectl's context default instead of fraud-platform).
+namespace: fraud-platform
+
+resources:
+  - ../01-configmap.yaml
+  - ../03-api-deployment.yaml
+  - ../04-worker-deployment.yaml
+  - ../06-rbac.yaml
+  - ../07-networkpolicy.yaml
+  - ../09-redis.yaml
+  - 10-postgres.yaml
+  - 11-kafka.yaml
+  - 13-monitoring.yaml
+  - 14-ingress-eks.yaml
+  - 15-transaction-generator.yaml
+  - 16-kafka-consumer.yaml
+
+generatorOptions:
+  disableNameSuffixHash: true
+
+configMapGenerator:
+  # Prometheus alerting rules — repo deploy/prometheus/alerts.yml, verbatim.
+  - name: prometheus-alerts
+    files:
+      - alerts.yml=../../prometheus/alerts.yml
+  # Grafana datasource — EKS-local copy (grafana-datasource-eks.yaml) =
+  # repo file + uid: prometheus, required for the alert rules to attach.
+  # Its url (http://prometheus:9090) matches the Service in 13-monitoring.
+  - name: grafana-datasource
+    files:
+      - prometheus.yml=grafana-datasource-eks.yaml
+  # Grafana dashboard provider + the five dashboards — mirrors the compose
+  # layout exactly (provider.yml lives in the directory it scans).
+  - name: grafana-dashboards
+    files:
+      - provider.yml=../../grafana/provisioning/dashboards/provider.yml
+      - fraud-platform-dashboard.json=../../grafana/provisioning/dashboards/fraud-platform-dashboard.json
+      - ha-infrastructure-dashboard.json=../../grafana/provisioning/dashboards/ha-infrastructure-dashboard.json
+      - kafka-streaming-dashboard.json=../../grafana/provisioning/dashboards/kafka-streaming-dashboard.json
+      - langgraph-agent-dashboard.json=../../grafana/provisioning/dashboards/langgraph-agent-dashboard.json
+      - redis-celery-dashboard.json=../../grafana/provisioning/dashboards/redis-celery-dashboard.json
+  # Grafana alerting provisioning — repo file, verbatim.
+  - name: grafana-alerting
+    files:
+      - fraud-platform-alerts.yaml=../../grafana/provisioning/alerting/fraud-platform-alerts.yaml
+
+images:
+  # One multi-role image (api / worker / beat / migrate share it; only the
+  # command differs — see deploy/Dockerfile). Pinned to the ECR digest that
+  # ALREADY EXISTS — never rebuild/re-push unless a source change is proven.
+  - name: fraud-platform
+    newName: 962988651480.dkr.ecr.ap-southeast-2.amazonaws.com/fraud-platform
+    digest: sha256:<U8-APP-DIGEST-REPLACE-BEFORE-APPLY>
+
+patches:
+  # ---- app workloads pin to nodegroup ng-general-2 -----------------------
+  # EKS-managed nodegroups label nodes eks.amazonaws.com/nodegroup;
+  # eksctl-created nodegroups also carry alpha.eksctl.io/nodegroup-name.
+  # Two OR-ed selector terms so either creation path schedules correctly.
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-api
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: eks.amazonaws.com/nodegroup
+                      operator: In
+                      values: ["ng-general-2"]
+                - matchExpressions:
+                    - key: alpha.eksctl.io/nodegroup-name
+                      operator: In
+                      values: ["ng-general-2"]
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-worker
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: eks.amazonaws.com/nodegroup
+                      operator: In
+                      values: ["ng-general-2"]
+                - matchExpressions:
+                    - key: alpha.eksctl.io/nodegroup-name
+                      operator: In
+                      values: ["ng-general-2"]
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-beat
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: eks.amazonaws.com/nodegroup
+                      operator: In
+                      values: ["ng-general-2"]
+                - matchExpressions:
+                    - key: alpha.eksctl.io/nodegroup-name
+                      operator: In
+                      values: ["ng-general-2"]
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-worker
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/ports
+        value:
+          - containerPort: 9808
+            name: metrics
+            protocol: TCP
+      - op: add
+        path: /spec/template/spec/containers/0/env
+        value:
+          - name: PROMETHEUS_MULTIPROC_DIR
+            value: /tmp/prom-multiproc
+
+  # ---- kafka knobs (mirrors the code default: runs unchanged with no
+  # broker). FRAUD_KAFKA_BOOTSTRAP_SERVERS points at the Service created
+  # by 11-kafka.yaml. FRAUD_KAFKA_ENABLED stays "false" for the platform
+  # workloads (api/worker/beat/migrate) — the U7.2 streaming workloads
+  # (15-transaction-generator, 16-kafka-consumer) override it to "true" via
+  # their own explicit env, so kafka stays scoped to exactly those pods.
+  - target:
+      version: v1
+      kind: ConfigMap
+      name: fraud-platform-config
+    patch: |-
+      - op: add
+        path: /data/FRAUD_KAFKA_ENABLED
+        value: "false"
+      - op: add
+        path: /data/FRAUD_KAFKA_BOOTSTRAP_SERVERS
+        value: kafka:9092
+
+  # ---- U7.2 streaming workloads pin to ng-general-2 like the rest ------
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-transaction-generator
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: eks.amazonaws.com/nodegroup
+                      operator: In
+                      values: ["ng-general-2"]
+                - matchExpressions:
+                    - key: alpha.eksctl.io/nodegroup-name
+                      operator: In
+                      values: ["ng-general-2"]
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-kafka-consumer
+    patch: |-
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          nodeAffinity:
+            requiredDuringSchedulingIgnoredDuringExecution:
+              nodeSelectorTerms:
+                - matchExpressions:
+                    - key: eks.amazonaws.com/nodegroup
+                      operator: In
+                      values: ["ng-general-2"]
+                - matchExpressions:
+                    - key: alpha.eksctl.io/nodegroup-name
+                      operator: In
+                      values: ["ng-general-2"]
+
+  # ---- redis PVC: pin the gp3 StorageClass (served by the EBS CSI driver
+  # already present on the cluster) so redis-data can leave Pending.
+  - target:
+      version: v1
+      kind: PersistentVolumeClaim
+      name: redis-data
+    patch: |-
+      - op: add
+        path: /spec/storageClassName
+        value: gp3
+
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-worker
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts
+        value:
+          name: prom-multiproc
+          mountPath: /tmp/prom-multiproc
+      - op: add
+        path: /spec/template/spec/volumes
+        value:
+          name: prom-multiproc
+          emptyDir: {}
+
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-beat
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts
+        value:
+          name: beat-tmp
+          mountPath: /tmp
+      - op: add
+        path: /spec/template/spec/volumes
+        value:
+          name: beat-tmp
+          emptyDir: {}
+
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-redis
+    patch: |-
+      - op: add
+        path: /spec/template/spec/securityContext
+        value:
+          fsGroup: 999
+
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-prometheus
+    patch: |-
+      - op: add
+        path: /spec/template/spec/securityContext
+        value:
+          fsGroup: 65534
+
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-grafana
+    patch: |-
+      - op: add
+        path: /spec/template/spec/securityContext
+        value:
+          fsGroup: 472
+
+  - target:
+
+      group: apps
+
+      version: v1
+
+      kind: DaemonSet
+
+      name: fraud-platform-node-exporter
+
+    patch: |-
+
+      - op: remove
+
+        path: /spec/template/spec/containers/0/command
+
+      - op: add
+
+        path: /spec/template/spec/containers/0/args
+
+        value:
+
+        - --path.procfs=/host/proc
+
+        - --path.sysfs=/host/sys
+
+        - --path.rootfs=/rootfs
+
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: fraud-platform-transaction-generator
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value:
+          0

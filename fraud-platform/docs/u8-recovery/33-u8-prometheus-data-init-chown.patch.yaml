@@ -1,0 +1,26 @@
+# 33-u8-prometheus-data-init-chown.patch.yaml - RC-007/F4 rev2 (2026-12-22) - SUPERSEDES patch 27 (fsGroup: WITHDRAWN)
+# P0 evidence: EBS CSI fsGroupPolicy=ReadWriteOnceWithFSType -> any pod-level fsGroup makes kubelet
+# recursively chown+chmod the ENTIRE volume at mount (SetVolumeOwnership). fsGroup patches withdrawn.
+# NON-RECURSIVE alternative: one initContainer (runAsUser 0, workload's own image - no new pull)
+# chowns ONLY the mount root and its top-level entries (single-level glob; NO -R, NO find).
+# Data preserved: chown only; nothing deleted, written, or formatted. Ownership changes are bounded
+# to /prometheus and /prometheus/*. The init prints `ls -ln` BEFORE chowning - paste init logs after apply to confirm scope.
+# # CAVEAT: if pre-existing NESTED TSDB data exists (wal/, chunks_head/, block dirs), single-level
+# chown leaves nested files root-owned: new writes work, old nested blocks stay unreadable. On this
+# fresh U8 volume the failing pods never had write access (the permission errors prove it), so
+# nested data is not expected - the init's `ls -ln` output confirms on first run.
+# Apply (ONLY after approval):
+#   kubectl -n fraud-platform patch deployment fraud-platform-prometheus --type=strategic --patch-file 33-u8-prometheus-data-init-chown.patch.yaml
+# Rollback: kubectl -n fraud-platform rollout undo deployment/fraud-platform-prometheus
+spec:
+  template:
+    spec:
+      initContainers:
+      - name: fix-data-ownership
+        image: prom/prometheus:v3.1.0
+        command: ["sh", "-c", "ls -ln /prometheus /prometheus/* 2>/dev/null; chown 65534:65534 /prometheus /prometheus/* 2>/dev/null || true"]
+        volumeMounts:
+        - name: data
+          mountPath: /prometheus
+        securityContext:
+          runAsUser: 0

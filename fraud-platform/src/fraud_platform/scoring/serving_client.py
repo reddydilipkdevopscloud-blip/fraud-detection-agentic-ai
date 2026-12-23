@@ -72,7 +72,12 @@ class ServingModelProvider:
         self,
         endpoint_name: str,
         *,
-        timeout_seconds: float = 10.0,
+        # U7.3 (2026-12-19): 60s per attempt. With scale_to_zero_enabled
+        # the endpoint can be cold; the observed cold start (~75s) exceeded
+        # the previous 10s x 4-attempt envelope (~41s), producing
+        # retries_exhausted:ReadTimeout. 60s x 4 + backoff ~= 241s envelope.
+        # Fail-safe HOLD on exhaustion is unchanged.
+        timeout_seconds: float = 60.0,
         max_retries: int = 3,
         backoff_base_seconds: float = 0.2,
         query: Callable[..., Any] | None = None,
@@ -98,8 +103,11 @@ class ServingModelProvider:
         if self._query is not None:
             return self._query
         from databricks.sdk import WorkspaceClient  # optional dependency
+        from databricks.sdk.core import Config
 
-        client = WorkspaceClient(config_kwargs={"timeout": self.timeout_seconds})
+        client = WorkspaceClient(
+            config=Config(http_timeout_seconds=self.timeout_seconds)
+        )
         return client.serving_endpoints.query
 
     def score(self, transaction: Mapping[str, object]) -> ScoringResult:

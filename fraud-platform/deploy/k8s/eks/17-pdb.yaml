@@ -1,0 +1,41 @@
+# U7.4 PodDisruptionBudgets — eviction safety for voluntary node drains
+# (EKS managed-node-group updates / spot reclaims). api and worker keep
+# >=1 of 2 pods; kafka tolerates ONE broker eviction at a time (RF=3 /
+# minISR=2 keeps acks=all writable with 2 in-sync brokers). Beat and the
+# kafka-consumer are deliberate singletons — a PDB of minAvailable=1
+# would block every drain, so they get none (they self-recover).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: fraud-platform-api
+  namespace: fraud-platform
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: api
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: fraud-platform-worker
+  namespace: fraud-platform
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: worker
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: fraud-platform-kafka
+  namespace: fraud-platform
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: fraud-platform
+      app.kubernetes.io/component: kafka

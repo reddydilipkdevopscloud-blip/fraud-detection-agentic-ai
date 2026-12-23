@@ -1,0 +1,16 @@
+# Grafana datasource for the EKS overlay — identical to the repo's
+# deploy/grafana/provisioning/datasources/prometheus.yml plus
+# uid: prometheus, which the provisioned Grafana alert rules
+# (fraud-platform-alerts.yaml) bind to. Without a uid the rules cannot
+# attach. The repo file itself is outside the scope of this change
+# authorization; upstreaming the uid there is a separate approval.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    uid: prometheus
+    isDefault: true
+    editable: false
