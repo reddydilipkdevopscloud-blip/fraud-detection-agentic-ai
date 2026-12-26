@@ -1,13 +1,18 @@
-# CI pipeline for the Fraud Detection Agent.
+# CI pipeline for the Fraud Detection Agent (repo root).
 #
-# Runs on every push and pull request. NEVER deploys anything: it
-# only validates dependencies, compiles, runs the (fully mocked)
-# test suite, and scans for secrets / XSS sinks. Deployment is a
-# separate MANUAL workflow (deploy.yml) with an approval gate.
+# Quality-gated 5-job chain (gates are chained via `needs`; the structure
+# is pinned by fraud-platform/scripts/ci/test_cicd_gates.py):
 #
-# No credentials are stored in this file or in the repo. The suite
-# is hermetic: it mocks Lakebase, Model Serving, Vector Search and
-# the LLM, so CI needs no Databricks secrets.
+#   source-validation → [ quality (ruff), security (pip-audit + trivy
+#                         secrets, reusable workflow), ui-security (secret
+#                         grep + XSS sink scan) ] → test (hermetic suite
+#                         with a coverage floor)
+#
+# NEVER deploys anything. Deployment stays a separate MANUAL workflow
+# (deploy.yml) with an approval gate. No credentials are stored in this
+# file or in the repo. The suite is hermetic: it mocks Lakebase, Model
+# Serving, Vector Search and the LLM, so CI needs no Databricks secrets.
+# Repo-wide SAST (CodeQL) runs in sast.yml.
 
 name: CI
 
@@ -29,11 +34,15 @@ on:
 permissions:
   contents: read
 
-jobs:
-  validate-and-test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+concurrency:
+  group: ci-agent-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+jobs:
+  source-validation:
+    name: Stage 1 - dependency pins + compile validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
@@ -79,12 +88,56 @@ jobs:
             fraud_tools.py rag_retriever.py lakebase_pool.py agent_state.py \
             agent_graph.py hitl.py mcp_server.py api.py
 
-      - name: Run test suite (fully mocked — no Databricks access needed)
-        env:
-          AUTHORIZED_REVIEWERS: ci-reviewer@example.com
+      - name: Workflow YAML sanity (all pipeline files parse)
         run: |
-          pip install pytest
-          python -m pytest tests/ -v --tb=short -p no:cacheprovider
+          pip install pyyaml
+          python - <<'EOF'
+          import glob, sys, yaml
+          for path in sorted(glob.glob(".github/workflows/*.yml")):
+              doc = yaml.safe_load(open(path))
+              if not isinstance(doc, dict) or "jobs" not in doc:
+                  sys.exit(f"{path}: not a workflow mapping")
+              print(f"{path}: OK")
+          EOF
+
+  quality:
+    name: Stage 2 - agent code quality (ruff, defect-focused rules)
+    needs: source-validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # Pinned to the version in requirements-dev.txt for reproducible gates.
+      - run: pip install ruff==0.17.6
+      - name: Ruff — calibrated defect-focused gate
+        # Same rules the platform plane enforces via its pyproject.toml
+        # (E4/E7/E9/F/B, B008 ignored, line length 100); stylistic rules
+        # are deliberately NOT enforced for the agent app.
+        run: |
+          ruff check --select E4,E7,E9,F,B --ignore B008 --line-length 100 \
+            config.py observability.py llm.py fraud_tools.py rag_retriever.py \
+            lakebase_pool.py agent_state.py agent_graph.py hitl.py mcp_server.py \
+            api.py audit.py investigation_bridge.py tests/
+
+  security:
+    name: Stage 3 - dependency audit + secret scan
+    needs: source-validation
+    uses: ./.github/workflows/reusable-security-scan.yml
+    with:
+      working-directory: .
+      requirements-files: |
+        requirements.txt
+
+  ui-security:
+    name: Stage 3b - repo secret scan + UI XSS sink scan
+    needs: source-validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Secret scan (fail on credential-shaped strings)
         run: |
@@ -112,3 +165,30 @@ jobs:
               sys.exit(f"UNSAFE UI SINKS: {sinks or 'inline handlers'}")
           print("UI scan clean: no unsafe sinks.")
           EOF
+
+  test:
+    name: Stage 4 - agent test suite (hermetic, coverage-floored)
+    needs: [quality, security, ui-security]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install exact pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest pytest-cov
+
+      - name: Run test suite (fully mocked — no Databricks access needed)
+        env:
+          AUTHORIZED_REVIEWERS: ci-reviewer@example.com
+        run: |
+          python -m pytest tests/ -v --tb=short -p no:cacheprovider \
+            --cov=. --cov-report=term \
+            --cov-fail-under=${{ vars.AGENT_COVERAGE_MIN || '0' }}

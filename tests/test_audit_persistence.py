@@ -261,7 +261,7 @@ def test_no_credential_values_in_audit_params(clean_audit):
     observability.set_context(request_id="req-test-1",
                               thread_id="review-testaudit001")
     audit.record_transaction(RAW_ARGS)
-    for sql, params in clean_audit.statements:
+    for _sql, params in clean_audit.statements:
         if params:
             for p in params:
                 if isinstance(p, str):

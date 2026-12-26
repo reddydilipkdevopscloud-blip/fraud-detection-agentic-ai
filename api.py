@@ -407,7 +407,7 @@ def analyze(req: AnalyzeRequest):
         raise HTTPException(
             status_code=500,
             detail=f"Analysis failed: {type(exc).__name__}",
-        )
+        ) from exc
 
 
 @app.get(
@@ -432,7 +432,7 @@ def get_review(thread_id: str):
         raise HTTPException(
             status_code=500,
             detail=f"Review lookup failed: {type(exc).__name__}",
-        )
+        ) from exc
 
 
 @app.post("/fraud/review/{thread_id}/decision")
@@ -480,8 +480,8 @@ def decide(
                             "human decision; conflicting or duplicate "
                             "decisions are rejected."
                         ),
-                    )
-                raise HTTPException(status_code=422, detail=message)
+                    ) from exc
+                raise HTTPException(status_code=422, detail=message) from exc
             except Exception as exc:
                 observability.METRICS.record(
                     "api_decision", status="error", error=type(exc).__name__
@@ -489,7 +489,7 @@ def decide(
                 raise HTTPException(
                     status_code=500,
                     detail=f"Decision failed: {type(exc).__name__}",
-                )
+                ) from exc
     finally:
         _release_thread_lock(thread_id, lock)
 

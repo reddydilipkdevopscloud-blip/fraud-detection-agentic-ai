@@ -8,7 +8,7 @@ prediction tool; RAG retrieval always runs first.
 """
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langgraph.graph import StateGraph, START, END
+from langgraph.graph import START, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from agent_state import FraudAgentState

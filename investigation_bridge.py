@@ -45,9 +45,8 @@ with_investigation=True or FRAUD_INVESTIGATION_ENABLED=true/1/yes/on
 
 from __future__ import annotations
 
-import os
 import uuid
-from typing import Any, Dict, List, NotRequired, Optional
+from typing import Any, Dict, NotRequired, Optional
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition

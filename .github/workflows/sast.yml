@@ -1,0 +1,48 @@
+# Repo-wide SAST (static application security testing) via CodeQL.
+#
+# One dedicated workflow for BOTH planes (agent app at the repo root and
+# fraud-platform/): CodeQL builds a single Python analysis database, so
+# scanning once repo-wide is complete without duplicating the job in
+# ci.yml and fraud-platform-ci.yml.
+#
+# Triggers: every push/PR to main (no path filter — security analysis must
+# not be skippable by choosing which files to touch) plus a weekly
+# scheduled re-scan for new queries/vulnerability disclosures.
+
+name: SAST (CodeQL)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 4 * * 1"  # weekly, Monday 04:23 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  security-events: write  # upload SARIF results
+  actions: read
+
+concurrency:
+  group: sast-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  codeql:
+    name: CodeQL analysis (python, repo-wide)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Initialize CodeQL (python)
+        uses: github/codeql-action/init@v3
+        with:
+          languages: python
+
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:python"

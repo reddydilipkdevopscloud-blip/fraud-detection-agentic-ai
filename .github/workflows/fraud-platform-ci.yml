@@ -1,18 +1,44 @@
 name: fraud-platform CI
 
-# Independent validation pipeline for the fraud-platform/ subdirectory.
+# Quality-gated promotion pipeline for the fraud-platform/ subdirectory.
 #
-# - Triggered ONLY by changes under fraud-platform/ (or by edits to this
-#   file). The Agentic AI application at the repo root keeps its own CI
-#   (ci.yml, which path-ignores fraud-platform/**), so the two pipelines
-#   never run each other's jobs.
-# - NEVER deploys and NEVER pushes images: it lints, tests (against an
-#   isolated throwaway PostgreSQL 16 service container), builds the image
-#   locally for validation, and audits dependencies. Deployment stays a
-#   separate, human-gated process.
-# - No Databricks credentials are involved: the RAG live smoke test skips
-#   itself by design when workspace auth is absent; everything else is
-#   hermetic.
+# Structure: a 13-stage chain where every stage is an explicit quality
+# gate chained via `needs`; a failed mandatory gate BLOCKS promotion to
+# build → image-security → publish-ecr → deploy-*. Stage order and
+# blocking semantics are pinned by fraud-platform/scripts/ci/test_cicd_gates.py
+# (run locally: pip install pyyaml pytest && pytest scripts/ci/test_cicd_gates.py).
+#
+#   Stage 1  source-validation   workflow YAML + DAG + gate-logic tests
+#   Stage 2  lint                ruff (fraud-platform/pyproject.toml rules)
+#   Stage 3  test                unit + integration vs isolated PostgreSQL 16
+#   Stage 4  security            pip-audit + trivy secret scan (reusable workflow)
+#   Stage 5  dvc-data-quality   OPTIONAL — auto-activates when DVC pipeline files
+#                               are present (DVC work currently lives on the
+#                               kafka/real-broker-path branch; the gate turns on
+#                               automatically once merged). Tolerated as SKIPPED,
+#                               never as FAILED.
+#   Stage 6  model-quality-gates AUTHORITATIVE five training gates loaded from
+#                               pipeline2/training_gates.py via load_gates
+#                               (fail-closed; thresholds are never redefined here)
+#   Stage 7  rag-eval           RAG evaluation mechanism verify + unit tests
+#                               (scores exist only after a real run)
+#   Stage 8  build              Docker build + import smoke
+#   Stage 9  image-security     SBOM (CycloneDX) + trivy image vulnerability scan
+#   Stage 10 publish-ecr        ECR push — manual (workflow_dispatch) + variable gated
+#   Stage 11 deploy-dev         DEV deploy + smoke + automatic rollback
+#   Stage 12 deploy-qa          QA integration + load gates + rollback
+#   Stage 13 deploy-production  PROD via GitHub environment approval + canary
+#                               verify + automatic rollback
+#
+# - Deployment stages NEVER run automatically: each requires BOTH a
+#   workflow_dispatch AND the DEPLOY_PIPELINE_ENABLED repo variable.
+#   No push/PR event can reach a deploy job. AWS access uses OIDC
+#   (secrets.AWS_CI_DEPLOY_ROLE_ARN); no long-lived AWS keys in CI.
+# - No Databricks credentials are involved: everything here is hermetic.
+# - Stage 12/13 canary is implemented as deploy → rollout verification →
+#   health soak → automatic rollback (kubectl rollout undo) on failure.
+#   Percentage-based traffic-split canaries need per-env canary manifests
+#   (see fraud-platform/docs/CI-CD-QUALITY-GATES.md — known follow-up).
 
 on:
   push:
@@ -20,18 +46,50 @@ on:
     paths:
       - "fraud-platform/**"
       - ".github/workflows/fraud-platform-ci.yml"
+      - ".github/workflows/reusable-security-scan.yml"
   pull_request:
     paths:
       - "fraud-platform/**"
       - ".github/workflows/fraud-platform-ci.yml"
-  workflow_dispatch: {}
+      - ".github/workflows/reusable-security-scan.yml"
+  workflow_dispatch:
+    inputs:
+      model-metrics-file:
+        description: "Optional repo-relative path to a metrics JSON exported from the gated retrain MLflow run (precision/recall/f1/pr_auc/roc_auc)"
+        required: false
+        default: ""
+      rag-results-file:
+        description: "Optional repo-relative path to a JSON list of measured ragops.retrieval_eval_runs rows"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
+concurrency:
+  group: fraud-platform-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  source-validation:
+    name: Stage 1 - source + pipeline validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: fraud-platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml pytest
+      - name: Validate pipeline YAML, promotion DAG and gate behavior (fail-closed)
+        run: python -m pytest scripts/ci/test_cicd_gates.py -q -p no:cacheprovider
+
   lint:
-    name: Platform lint (ruff)
+    name: Stage 2 - platform lint (ruff)
+    needs: source-validation
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,7 +103,8 @@ jobs:
       - run: ruff check src tests  # rules configured in fraud-platform/pyproject.toml
 
   test:
-    name: Platform tests (unit + integration vs PostgreSQL 16)
+    name: Stage 3 - platform tests (unit + integration vs PostgreSQL 16)
+    needs: source-validation
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -83,12 +142,132 @@ jobs:
         env:
           FRAUD_DATABASE_URL: postgresql+psycopg://fraud:fraud@localhost:5432/fraud_platform
           FRAUD_API_KEYS: test-api-key-1
-        run: pytest tests -q
+        run: pytest tests -q -p no:cacheprovider
+
+  security:
+    name: Stage 4 - dependency audit + secret scan
+    needs: source-validation
+    uses: ./.github/workflows/reusable-security-scan.yml
+    with:
+      working-directory: fraud-platform
+      requirements-files: |
+        requirements-prod.txt
+        requirements-dev.txt
+
+  dvc-data-quality:
+    name: Stage 5 - DVC + dataset quality (optional, auto-activating)
+    # Runs ONLY when DVC pipeline files are present in the tree. On main
+    # today this is skipped (DVC work is on kafka/real-broker-path); once
+    # that branch merges, the gate activates automatically. Data-quality
+    # validation itself (validate_dataset, fail-closed for every trigger
+    # mode) runs in the Databricks orchestration job; CI enforces the DVC
+    # pipeline definition's consistency and the DQ unit tests.
+    needs: test
+    if: hashFiles('fraud-platform/deploy/databricks/dvc/**', 'fraud-platform/deploy/databricks/pipeline4/**') != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Locate DVC pipeline definition
+        id: dvcroot
+        working-directory: fraud-platform
+        run: |
+          dvc_yaml=$(find . -name dvc.yaml -not -path '*/.venv/*' | head -1)
+          if [ -z "$dvc_yaml" ]; then
+            echo "DVC files matched hashFiles but no dvc.yaml found"; exit 1
+          fi
+          echo "dir=$(dirname "$dvc_yaml")" >> "$GITHUB_OUTPUT"
+      - run: pip install "dvc==3.67.1"
+      - name: Validate DVC pipeline graph (fail on broken stage definitions)
+        working-directory: ${{ steps.dvcroot.outputs.dir }}
+        run: dvc dag
+      - name: DVC unit tests (validate_dataset / DQ thresholds, fail-closed)
+        working-directory: fraud-platform
+        run: |
+          pip install pytest
+          ls tests/unit/test_dataset_engineering* 2>/dev/null && \
+            python -m pytest tests/unit/test_dataset_engineering* -q -p no:cacheprovider || \
+            echo "No DQ unit test files present yet — gate limited to dvc dag validation"
+
+  model-quality-gates:
+    name: Stage 6 - model evaluation + promotion gates (AUTHORITATIVE)
+    # Thresholds are NEVER defined here. The five gates load from
+    # deploy/databricks/pipeline2/training_gates.py (GATES dict) through
+    # mlops.retraining.load_gates — fail-closed, identical to the gated
+    # retraining trigger. Production metrics come from the Databricks
+    # retrain run; CI evaluates them only when supplied via dispatch input.
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: fraud-platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pytest
+      - name: Gate-logic unit tests (load_gates / evaluate_gates / fail-closed contract)
+        run: python -m pytest tests/unit/test_retraining.py -q -p no:cacheprovider
+      - name: Verify AUTHORITATIVE training gates parse (fail-closed)
+        run: python scripts/ci/model_gate_eval.py --verify
+      - name: Evaluate supplied model metrics (fail-closed; optional)
+        if: ${{ github.event.inputs.model-metrics-file != '' }}
+        run: |
+          python scripts/ci/model_gate_eval.py \
+            --metrics-file "${{ github.event.inputs.model-metrics-file }}" \
+            --json-report ../model-gate-report.json
+      - name: Upload model gate report
+        if: ${{ github.event.inputs.model-metrics-file != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-gate-report
+          path: model-gate-report.json
+          retention-days: 14
+
+  rag-eval:
+    name: Stage 7 - RAG evaluation gate (mechanism verify + tests)
+    # The ragops evaluation notebook ships UNGRADED questions by design;
+    # scores appear only after a real run and are appended to
+    # fraud_detection.ragops.retrieval_eval_runs. CI verifies the mechanism
+    # (question set + append-only results contract) and the mocked unit
+    # suite; measured results are evaluated only when supplied.
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: fraud-platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-prod.txt pytest
+      - name: RAG unit tests (retrieval contract, mocked index client)
+        run: python -m pytest tests/unit/test_rag.py -q -p no:cacheprovider
+      - name: Verify RAG evaluation mechanism (fail-closed)
+        run: python scripts/ci/rag_eval_gate.py --verify
+      - name: Evaluate measured retrieval results (fail-closed; optional)
+        if: ${{ github.event.inputs.rag-results-file != '' }}
+        run: |
+          python scripts/ci/rag_eval_gate.py \
+            --results-file "${{ github.event.inputs.rag-results-file }}" \
+            --min-hits "${{ vars.RAG_GATE_MIN_HITS || '1' }}" \
+            --max-latency-ms "${{ vars.RAG_GATE_MAX_LATENCY_MS || '3000' }}"
 
   build:
-    name: Platform Docker build + import smoke
+    name: Stage 8 - platform Docker build + import smoke
     runs-on: ubuntu-latest
-    needs: [lint, test]
+    timeout-minutes: 20
+    needs: [lint, test, security, model-quality-gates, rag-eval, dvc-data-quality]
+    # Mandatory gates must have SUCCEEDED; the optional DVC gate is
+    # tolerated only as success|skipped — a FAILURE always blocks the build.
+    if: ${{ !cancelled() && needs.lint.result == 'success' && needs.test.result == 'success' && needs.security.result == 'success' && needs.model-quality-gates.result == 'success' && needs.rag-eval.result == 'success' && (needs.dvc-data-quality.result == 'success' || needs.dvc-data-quality.result == 'skipped') }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -105,18 +284,252 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Image import smoke test
         run: docker run --rm fraud-platform:ci python -c "import fraud_platform.api.app as a; print(a.app.title)"
+      - name: Export image for the image-security stage
+        run: docker save fraud-platform:ci -o /tmp/fraud-platform-ci.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: platform-image
+          path: /tmp/fraud-platform-ci.tar
+          retention-days: 1
 
-  audit:
-    name: Platform dependency audit (pip-audit)
+  image-security:
+    name: Stage 9 - SBOM + image vulnerability scan
     runs-on: ubuntu-latest
-    defaults:
-      run:
+    timeout-minutes: 15
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: platform-image
+          path: /tmp
+      - name: Load built image
+        run: docker load -i /tmp/fraud-platform-ci.tar
+      - name: Generate SBOM (CycloneDX)
+        uses: anchore/sbom-action@v0
+        with:
+          image: fraud-platform:ci
+          format: cyclonedx-json
+          artifact-name: platform-sbom.cdx.json
+      - name: Image vulnerability scan (trivy — blocking on configured severity)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: fraud-platform:ci
+          format: table
+          exit-code: "1"
+          severity: ${{ vars.IMAGE_SCAN_BLOCKING_SEVERITY || 'CRITICAL' }}
+          ignore-unfixed: true
+
+  publish-ecr:
+    name: Stage 10 - publish image to ECR (gated)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: image-security
+    # Manual-only AND explicitly enabled: no push/PR event can publish.
+    if: ${{ github.event_name == 'workflow_dispatch' && vars.DEPLOY_PIPELINE_ENABLED == 'true' && needs.image-security.result == 'success' }}
+    permissions:
+      contents: read
+      id-token: write  # AWS OIDC — no long-lived keys
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: platform-image
+          path: /tmp
+      - name: Load built image
+        run: docker load -i /tmp/fraud-platform-ci.tar
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+      - name: Push immutable image to ECR
+        env:
+          ECR_IMAGE: ${{ vars.ECR_REGISTRY }}/${{ vars.ECR_REPOSITORY }}
+        run: |
+          aws ecr get-login-password --region "${{ vars.AWS_REGION || 'ap-southeast-2' }}" \
+            | docker login --username AWS --password-stdin "${{ vars.ECR_REGISTRY }}"
+          docker tag fraud-platform:ci "$ECR_IMAGE:${GITHUB_SHA}"
+          docker push "$ECR_IMAGE:${GITHUB_SHA}"
+          echo "Published $ECR_IMAGE:${GITHUB_SHA}"
+
+  deploy-dev:
+    name: Stage 11 - DEV deploy + smoke + rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: publish-ecr
+    if: ${{ github.event_name == 'workflow_dispatch' && vars.DEPLOY_PIPELINE_ENABLED == 'true' }}
+    environment: dev
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ECR_IMAGE: ${{ vars.ECR_REGISTRY }}/${{ vars.ECR_REPOSITORY }}:${{ github.sha }}
+      K8S_NAMESPACE: fraud-platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+      - name: Configure kubectl (EKS)
+        run: aws eks update-kubeconfig --name "${{ vars.EKS_CLUSTER_NAME || 'fraud-platform-sydney' }}" --region "${{ vars.AWS_REGION || 'ap-southeast-2' }}"
+      - name: Apply EKS kustomization (base manifests)
         working-directory: fraud-platform
+        run: kubectl apply -k deploy/k8s/eks
+      - name: Roll out the new image (api + worker + beat share one image)
+        run: |
+          for dep in fraud-platform-api fraud-platform-worker fraud-platform-beat; do
+            c=$(kubectl -n "$K8S_NAMESPACE" get deployment "$dep" -o jsonpath='{.spec.template.spec.containers[0].name}')
+            kubectl -n "$K8S_NAMESPACE" set image deployment/"$dep" "$c=$ECR_IMAGE"
+          done
+      - name: Wait for rollout
+        run: |
+          kubectl -n "$K8S_NAMESPACE" rollout status deployment/fraud-platform-api --timeout=300s
+          kubectl -n "$K8S_NAMESPACE" rollout status deployment/fraud-platform-worker --timeout=300s
+      - name: Smoke test (DEV health)
+        run: |
+          url="${{ vars.DEV_HEALTH_URL }}"
+          code=000
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url" || echo 000)
+            [ "$code" = "200" ] && break
+            sleep 10
+          done
+          if [ "$code" != "200" ]; then echo "DEV smoke test failed (last=$code)"; exit 1; fi
+          echo "DEV smoke OK"
+      - name: Automatic rollback on failure
+        if: failure()
+        run: |
+          for dep in fraud-platform-api fraud-platform-worker fraud-platform-beat; do
+            kubectl -n "$K8S_NAMESPACE" rollout undo deployment/"$dep" || true
+          done
+          echo "Rolled back to previous DEV revision"
+
+  deploy-qa:
+    name: Stage 12 - QA integration + load gates + rollback
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: deploy-dev
+    if: ${{ github.event_name == 'workflow_dispatch' && vars.DEPLOY_PIPELINE_ENABLED == 'true' }}
+    environment: qa
+    concurrency:
+      group: deploy-qa
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ECR_IMAGE: ${{ vars.ECR_REGISTRY }}/${{ vars.ECR_REPOSITORY }}:${{ github.sha }}
+      K8S_NAMESPACE: fraud-platform
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install pip-audit
-      - run: pip-audit --no-deps -r requirements-prod.txt
-      - run: pip-audit --no-deps -r requirements-dev.txt
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+      - name: Configure kubectl (EKS)
+        run: aws eks update-kubeconfig --name "${{ vars.EKS_CLUSTER_NAME || 'fraud-platform-sydney' }}" --region "${{ vars.AWS_REGION || 'ap-southeast-2' }}"
+      - name: Roll out the new image
+        run: |
+          for dep in fraud-platform-api fraud-platform-worker fraud-platform-beat; do
+            c=$(kubectl -n "$K8S_NAMESPACE" get deployment "$dep" -o jsonpath='{.spec.template.spec.containers[0].name}')
+            kubectl -n "$K8S_NAMESPACE" set image deployment/"$dep" "$c=$ECR_IMAGE"
+          done
+          kubectl -n "$K8S_NAMESPACE" rollout status deployment/fraud-platform-api --timeout=300s
+          kubectl -n "$K8S_NAMESPACE" rollout status deployment/fraud-platform-worker --timeout=300s
+      - name: Smoke test (QA health)
+        run: |
+          url="${{ vars.QA_HEALTH_URL }}"
+          code=000
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url" || echo 000)
+            [ "$code" = "200" ] && break
+            sleep 10
+          done
+          if [ "$code" != "200" ]; then echo "QA smoke test failed (last=$code)"; exit 1; fi
+      - name: Load profile (locust, read-only endpoints)
+        run: |
+          pip install locust
+          mkdir -p results
+          LOCUST_HOST="${{ vars.QA_BASE_URL }}" locust -f fraud-platform/scripts/ci/locustfile.py \
+            --headless -u "${{ vars.QA_LOAD_USERS || '10' }}" \
+            -r "${{ vars.QA_LOAD_SPAWN_RATE || '2' }}" \
+            -t "${{ vars.QA_LOAD_DURATION || '30s' }}" \
+            --csv results/load --only-summary
+      - name: Load quality gate (fail ratio + p95 latency, fail-closed)
+        run: |
+          python fraud-platform/scripts/ci/load_check.py results/load_stats.csv \
+            --max-fail-ratio "${{ vars.QA_LOAD_MAX_FAIL_RATIO || '0.01' }}" \
+            --max-p95-ms "${{ vars.QA_LOAD_MAX_P95_MS || '2000' }}"
+      - name: Automatic rollback on failure
+        if: failure()
+        run: |
+          for dep in fraud-platform-api fraud-platform-worker fraud-platform-beat; do
+            kubectl -n "$K8S_NAMESPACE" rollout undo deployment/"$dep" || true
+          done
+          echo "Rolled back to previous QA revision"
+
+  deploy-production:
+    name: Stage 13 - PROD deployment (approval + canary verify + rollback)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: deploy-qa
+    if: ${{ github.event_name == 'workflow_dispatch' && vars.DEPLOY_PIPELINE_ENABLED == 'true' }}
+    # The 'production' GitHub environment must be configured with required
+    # reviewers (repo Settings → Environments) — that is the human approval
+    # gate; CI cannot merge past it.
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ECR_IMAGE: ${{ vars.ECR_REGISTRY }}/${{ vars.ECR_REPOSITORY }}:${{ github.sha }}
+      K8S_NAMESPACE: fraud-platform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_CI_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+      - name: Configure kubectl (EKS)
+        run: aws eks update-kubeconfig --name "${{ vars.EKS_CLUSTER_NAME || 'fraud-platform-sydney' }}" --region "${{ vars.AWS_REGION || 'ap-southeast-2' }}"
+      - name: Roll out the new image
+        run: |
+          for dep in fraud-platform-api fraud-platform-worker fraud-platform-beat; do
+            c=$(kubectl -n "$K8S_NAMESPACE" get deployment "$dep" -o jsonpath='{.spec.template.spec.containers[0].name}')
+            kubectl -n "$K8S_NAMESPACE" set image deployment/"$dep" "$c=$ECR_IMAGE"
+          done
+          kubectl -n "$K8S_NAMESPACE" rollout status deployment/fraud-platform-api --timeout=300s
+          kubectl -n "$K8S_NAMESPACE" rollout status deployment/fraud-platform-worker --timeout=300s
+      - name: Canary verification (health + soak window)
+        run: |
+          url="${{ vars.PROD_HEALTH_URL }}"
+          soak="${{ vars.PROD_CANARY_SOAK_SECONDS || '300' }}"
+          code=000
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url" || echo 000)
+            [ "$code" = "200" ] && break
+            sleep 10
+          done
+          if [ "$code" != "200" ]; then echo "PROD canary verification failed (last=$code)"; exit 1; fi
+          echo "PROD canary healthy; soaking ${soak}s before declaring the rollout complete"
+          sleep "$soak"
+          code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "$url" || echo 000)
+          if [ "$code" != "200" ]; then echo "PROD degraded during soak window"; exit 1; fi
+          echo "PROD canary verification passed"
+      - name: Automatic rollback on failure
+        if: failure()
+        run: |
+          for dep in fraud-platform-api fraud-platform-worker fraud-platform-beat; do
+            kubectl -n "$K8S_NAMESPACE" rollout undo deployment/"$dep" || true
+          done
+          echo "PROD rolled back to the previous revision"

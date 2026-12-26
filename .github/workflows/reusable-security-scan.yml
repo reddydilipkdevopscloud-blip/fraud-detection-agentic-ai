@@ -1,0 +1,67 @@
+# Reusable security-scan workflow (shared by both CI planes).
+#
+# Called via workflow_call from:
+#   - ci.yml                 (agent plane: working-directory ".",
+#                             requirements "requirements.txt")
+#   - fraud-platform-ci.yml  (platform plane: working-directory
+#                             "fraud-platform", prod + dev requirements)
+#
+# Gates (both blocking / fail-closed):
+#   1. pip-audit  — dependency CVE audit of the LOCKED requirement
+#      files (--no-deps: audits exactly the pinned set, no resolution
+#      drift; exactly what the original platform `audit` job did).
+#   2. trivy fs secret scan — blocks on HIGH/CRITICAL secret findings
+#      under the caller's working directory.
+#
+# No credentials, no third-party tokens: everything runs with the
+# default GITHUB_TOKEN (contents: read only).
+
+name: Reusable security scan
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: "Directory containing the requirements files (also the trivy scan root)"
+        required: true
+        type: string
+      requirements-files:
+        description: "Newline-separated requirements files to audit (relative to working-directory)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: pip-audit + secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dependency audit (pip-audit, locked requirements only)
+        working-directory: ${{ inputs.working-directory }}
+        run: |
+          pip install pip-audit
+          while IFS= read -r reqfile; do
+            [ -z "$reqfile" ] && continue
+            echo "Auditing $reqfile"
+            pip-audit --no-deps -r "$reqfile"
+          done <<'REQS'
+          ${{ inputs.requirements-files }}
+          REQS
+
+      - name: Secret scan (trivy fs — blocking on HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: ${{ inputs.working-directory }}
+          scanners: secret
+          exit-code: "1"
+          severity: HIGH,CRITICAL

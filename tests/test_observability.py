@@ -7,8 +7,6 @@ All unit-level: no external services involved.
 import sys
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import observability

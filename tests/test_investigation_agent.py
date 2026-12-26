@@ -25,8 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from investigation import build_investigation_subgraph
-from investigation.schemas import (
+from investigation import build_investigation_subgraph  # noqa: E402
+from investigation.schemas import (  # noqa: E402
     InvestigationReport,
     ModelPrediction,
     parse_model_prediction,
