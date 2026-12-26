@@ -18,3 +18,13 @@ env:
   # interchangeable with the databricks_postgres checkpointer database.
   - name: FRAUD_AUDIT_DATABASE
     value: fraud-platform
+  # Reviewer allow-list (identity strings only — never credentials).
+  # Previously configured solely in the app environment settings, which a
+  # source deploy REPLACES; the 2026-12-24 authorized-endpoint 503s were
+  # caused by that wipe. Declared here so every deploy carries it:
+  #   - the human reviewer (browser sessions forward the user email)
+  #   - the telemetry sync job's caller service principal (client ID;
+  #     SPN callers are forwarded by application-ID UUID)
+  #   - the fraud-reviewer-console service principal (M2M console calls)
+  - name: AUTHORIZED_REVIEWERS
+    value: dilipreddyk.platformengineer@gmail.com,2f3bcf4a-e5ec-4096-bb53-32cdc32c1236,46f481ef-bd0e-4fbc-812b-d21d33b3ca60

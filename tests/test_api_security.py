@@ -147,6 +147,11 @@ def test_health_ready_ok_when_core_healthy(monkeypatch):
     monkeypatch.setattr(api, "_probe_llm", lambda: None)
     monkeypatch.setattr(api, "_probe_vector_search", lambda: None)
     monkeypatch.setattr(api, "_probe_model_serving", lambda: None)
+    # audit_db is a real readiness component (non-core): stub it ok so
+    # this test isolates the CORE-healthy path.
+    monkeypatch.setattr(
+        api.audit, "status", lambda: {"status": "ok", "detail": {}}
+    )
     client = _client()
     r = client.get("/health/ready")
     assert r.status_code == 200
@@ -185,6 +190,9 @@ _PAUSED_STATE = {
     "human_decision": "",
     "reviewer_comments": "",
     "answer": "",
+    # Must mirror hitl.get_review_state: the API's _unknown_thread
+    # check 404s threads whose state lacks thread_exists=True.
+    "thread_exists": True,
 }
 
 
@@ -194,7 +202,7 @@ def test_duplicate_decision_returns_409(monkeypatch):
 
     monkeypatch.setattr(hitl, "get_review_state", lambda tid: dict(_PAUSED_STATE))
 
-    def _already_decided(thread_id, decision, comments=""):
+    def _already_decided(thread_id, decision, comments="", reviewer=""):
         raise ValueError(
             f"Review thread '{thread_id}' already has a recorded "
             f"decision (APPROVE); duplicate or conflicting decisions "
@@ -255,7 +263,7 @@ def test_concurrent_decisions_exactly_one_wins(monkeypatch):
 
     monkeypatch.setattr(hitl, "get_review_state", lambda tid: dict(_PAUSED_STATE))
 
-    def _resume(thread_id, decision, comments=""):
+    def _resume(thread_id, decision, comments="", reviewer=""):
         with lock:
             if shared["decided"]:
                 raise ValueError(

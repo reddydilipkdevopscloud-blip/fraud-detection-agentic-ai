@@ -23,6 +23,7 @@ PERSISTENCE:
 """
 
 import os
+import re
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.checkpoint.memory import MemorySaver
@@ -286,6 +287,13 @@ def start_transaction_review(question: str, thread_id: str) -> dict:
     pausing.
     """
 
+    # Bind the thread to the observability context so audit writes made
+    # inside the graph (fraud_tools) resolve the thread id even when
+    # this entry point is called directly (notebook / MCP / batch)
+    # rather than through the API layer. Without it, record_transaction
+    # skips and downstream inserts fail on NOT NULL / FK constraints.
+    observability.set_context(request_id=thread_id, thread_id=thread_id)
+
     try:
         result = get_hitl_graph().invoke(
             {
@@ -368,6 +376,11 @@ def resume_with_decision(
     overwritten.
     """
 
+    # Bind the thread to the observability context (see
+    # start_transaction_review) so direct-path decision audit writes
+    # carry the thread id.
+    observability.set_context(request_id=thread_id, thread_id=thread_id)
+
     normalized = decision.strip().upper()
 
     if normalized not in VALID_DECISIONS:
@@ -441,12 +454,90 @@ def resume_with_decision(
     }
 
 
+def _prediction_text(prediction) -> str:
+    """Normalize a stored model prediction (string or object) to text.
+
+    Checkpoints store the Model Serving QueryEndpointResponse either as
+    its repr string or as the object itself; both carry a
+    `predictions=[<float>]` fragment. Never fabricated — empty string
+    when nothing was stored.
+    """
+    if prediction is None:
+        return ""
+    if isinstance(prediction, str):
+        return prediction
+    if isinstance(prediction, dict):
+        preds = prediction.get("predictions")
+        if isinstance(preds, list) and preds:
+            return f"predictions={preds}"
+        return str(prediction)
+    return repr(prediction)
+
+
+_PREDICTION_SCORE_RE = re.compile(
+    r"predictions=\[(-?[0-9]+(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?)\]"
+)
+
+
+def _risk_score_from_prediction(prediction):
+    """Best-effort numeric fraud risk score from the stored prediction.
+
+    Returns (score, available): the parsed model fraud probability, or
+    (None, False) when the stored payload has no numeric prediction —
+    displayed honestly as unavailable, never fabricated.
+    """
+    match = _PREDICTION_SCORE_RE.search(_prediction_text(prediction))
+    if match:
+        try:
+            return float(match.group(1)), True
+        except ValueError:
+            pass
+    return None, False
+
+
+def _review_payload_from_state(values: dict, snapshot) -> dict:
+    """Return a thread's review payload READ-ONLY from checkpoints.
+
+    Preference order (checkpoint contents are never modified):
+      1. the committed `review_payload` channel value — threads whose
+         human_review node completed its write (decided threads);
+      2. the payload carried by the human_review interrupt — threads
+         currently PAUSED at the human_review node (the node's write is
+         still pending, so the payload only exists as the interrupt
+         value);
+      3. empty dict — threads that never reached human review (pure RAG
+         / non-review graphs); callers display an honest N/A.
+    """
+    payload = values.get("review_payload")
+    if isinstance(payload, dict) and payload:
+        return payload
+    tasks = getattr(snapshot, "tasks", None) or []
+    if isinstance(tasks, dict):  # older langgraph exposes tasks as a dict
+        tasks = list(tasks.values())
+    for task in tasks:
+        for intr in (getattr(task, "interrupts", None) or []):
+            value = getattr(intr, "value", None)
+            if isinstance(value, dict) and value.get("transaction"):
+                return value
+    return payload if isinstance(payload, dict) else {}
+
+
 def get_review_state(thread_id: str) -> dict:
-    """Inspect the paused/completed state of a review thread."""
+    """Inspect the paused/completed state of a review thread.
+
+    Exposes the transaction-level review payload (transaction,
+    model prediction, RAG findings, sources) that is already persisted
+    in the thread's LangGraph checkpoints — read-only, additive, and
+    empty (never fabricated) for threads that never produced one.
+    """
 
     snapshot = get_hitl_graph().get_state(_thread_config(thread_id))
 
     values = snapshot.values or {}
+    review_payload = _review_payload_from_state(values, snapshot)
+    risk_score, risk_available = _risk_score_from_prediction(
+        review_payload.get("model_prediction")
+    )
 
     return {
         "thread_id": thread_id,
@@ -458,4 +549,14 @@ def get_review_state(thread_id: str) -> dict:
         # Phase 2A additive: advisory recommendation (empty on legacy
         # threads — never authoritative).
         "recommended_action": values.get("recommended_action", ""),
+        # Transaction-level data, READ-ONLY from the existing checkpoints
+        # (committed review_payload or the human_review interrupt value).
+        "review_payload": review_payload,
+        "risk_score": risk_score if risk_available else None,
+        "sources": values.get("sources", []),
+        # Existence discriminator: threads with NO persisted checkpoints
+        # at all have empty snapshot metadata. The API uses this to 404
+        # truly unknown thread IDs while returning honest N/A for real
+        # threads that merely lack a decision/answer.
+        "thread_exists": snapshot.metadata is not None,
     }

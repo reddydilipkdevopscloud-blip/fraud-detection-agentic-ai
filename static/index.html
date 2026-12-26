@@ -15,6 +15,18 @@
   .primary { background: #1565c0; }
   .muted { color: #666; font-size: .9rem; }
   pre { background: #f0f0f0; padding: .75rem; border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
+  table { width: 100%; border-collapse: collapse; margin-top: .5rem; font-size: .92rem; }
+  th, td { text-align: left; padding: .4rem .55rem; border-bottom: 1px solid #e3e3e8; vertical-align: top; }
+  th { background: #eef0f4; }
+  td.thread-id, th.thread-id { font-family: ui-monospace, monospace; font-size: .85rem; }
+  .pill { display: inline-block; padding: .15rem .6rem; border-radius: 999px; font-size: .8rem; }
+  .pill.awaiting { background: #fff3cd; color: #7a5c00; }
+  .pill.APPROVE { background: #d9f2dd; color: #1b5e20; }
+  .pill.REJECT { background: #fdd9d4; color: #8e1b12; }
+  .pill.INVESTIGATE { background: #ffe4c7; color: #8a4300; }
+  .pill.other { background: #e8e8ee; color: #444; }
+  .pill.error { background: #f2c4c4; color: #6d1a1a; }
+  .card .toolbar button { margin: 0; padding: .35rem .9rem; }
 </style>
 </head>
 <body>
@@ -44,6 +56,35 @@
 <div class="card">
   <h2>3. Final case summary</h2>
   <div id="final"></div>
+</div>
+
+<div class="card">
+  <h2>4. Pending review queue</h2>
+  <p class="muted">All review threads from this app's authoritative LangGraph checkpointer, with live state. Awaiting-review cases are listed first; completed cases drop out of the pending top group but stay in decision history below.</p>
+  <div class="toolbar"><button id="btn-queue" class="primary" type="button">Refresh queue</button> <span id="queue-counts" class="muted"></span></div>
+  <table>
+    <thead><tr><th class="thread-id">Thread</th><th>Status</th><th>Decision</th><th>Checkpoints</th><th></th></tr></thead>
+    <tbody id="queue-body"></tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>5. Decision history</h2>
+  <p class="muted">Threads with a recorded human decision, from live state (refreshed with the queue).</p>
+  <table>
+    <thead><tr><th class="thread-id">Thread</th><th>Decision</th><th>Reviewer comments</th><th>Final answer (excerpt)</th></tr></thead>
+    <tbody id="history-body"></tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>6. Audit trail</h2>
+  <p class="muted">Recent recorded decisions from the audit store (read-only). Authoritative decisions live in this app's LangGraph checkpoints.</p>
+  <div class="toolbar"><button id="btn-audit" class="primary" type="button">Refresh audit</button></div>
+  <table>
+    <thead><tr><th>Decided at</th><th class="thread-id">Thread</th><th>Decision</th><th>Reviewer</th><th>Comments</th></tr></thead>
+    <tbody id="audit-body"></tbody>
+  </table>
 </div>
 
 <script>
@@ -199,12 +240,126 @@ async function decide(decision) {
   final.appendChild(el('p', 'muted', 'Sources: ' + (j.sources || []).join(', ')));
 }
 
+/* --- primary console: queue, decision history, audit trail ---
+   All rendering uses createElement/textContent only (XSS-safe), the
+   same policy as the rest of this page. Page load performs GET only. */
+
+function threadStatus(ls) {
+  if (!ls) return { code: 'error', label: 'Lookup failed' };
+  if (ls.paused_for_review) return { code: 'awaiting', label: 'Awaiting review' };
+  if (ls.human_decision) return { code: ls.human_decision, label: ls.human_decision };
+  return { code: 'other', label: 'No decision recorded' };
+}
+
+function pill(status) {
+  const node = el('span', 'pill ' + status.code, status.label);
+  return node;
+}
+
+function tdCell(content) {
+  const td = document.createElement('td');
+  if (content && typeof content === 'object') { td.appendChild(content); return td; }
+  if (content === undefined || content === null || content === '') td.textContent = '—';
+  else td.textContent = String(content);
+  return td;
+}
+
+function emptyRow(body, colspan, text) {
+  const tr = document.createElement('tr');
+  const td = tdCell(text);
+  td.colSpan = colspan;
+  tr.appendChild(td);
+  body.appendChild(tr);
+}
+
+async function loadQueue() {
+  const body = document.getElementById('queue-body');
+  const counts = document.getElementById('queue-counts');
+  const result = await apiFetch('/fraud/queue');
+  if (result.error) { showError(body, result.message, result.status); return; }
+  clear(body); clear(counts);
+  const threads = (result.body && result.body.threads) || [];
+  const pending = threads.filter(t => t.live_state && t.live_state.paused_for_review);
+  const decided = threads.filter(t => t.live_state && t.live_state.human_decision);
+  counts.textContent = threads.length + ' threads · ' + pending.length + ' awaiting review · '
+    + decided.length + ' decided'
+    + (result.body && result.body.fetch_errors ? ' · ' + result.body.fetch_errors + ' lookup errors' : '');
+  if (!threads.length) { emptyRow(body, 5, 'No review threads found.'); renderHistory([]); return; }
+  for (const t of threads) {
+    const tr = document.createElement('tr');
+    const th = tdCell(t.thread_id); th.className = 'thread-id';
+    tr.appendChild(th);
+    tr.appendChild(tdCell(pill(threadStatus(t.live_state))));
+    tr.appendChild(tdCell(t.live_state && t.live_state.human_decision ? t.live_state.human_decision : ''));
+    tr.appendChild(tdCell(t.checkpoint_count));
+    const td = document.createElement('td');
+    const btn = el('button', 'primary', 'Open'); btn.type = 'button';
+    btn.addEventListener('click', function () { openThread(t.thread_id); });
+    td.appendChild(btn);
+    tr.appendChild(td);
+    body.appendChild(tr);
+  }
+  renderHistory(threads);
+}
+
+async function openThread(tid) {
+  document.getElementById('threadId').value = tid;
+  await loadReview();
+  document.getElementById('reviewDetails').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function renderHistory(threads) {
+  const body = document.getElementById('history-body');
+  clear(body);
+  const decided = threads.filter(t => t.live_state && t.live_state.human_decision);
+  if (!decided.length) { emptyRow(body, 4, 'No decisions recorded yet.'); return; }
+  for (const t of decided) {
+    const ls = t.live_state;
+    const tr = document.createElement('tr');
+    const th = tdCell(t.thread_id); th.className = 'thread-id';
+    tr.appendChild(th);
+    tr.appendChild(tdCell(pill(threadStatus(ls))));
+    tr.appendChild(tdCell(ls.reviewer_comments || ''));
+    tr.appendChild(tdCell((ls.answer || '').slice(0, 180) + ((ls.answer || '').length > 180 ? '…' : '')));
+    body.appendChild(tr);
+  }
+}
+
+async function loadAudit() {
+  const body = document.getElementById('audit-body');
+  const result = await apiFetch('/fraud/audit');
+  if (result.error) { showError(body, result.message, result.status); return; }
+  clear(body);
+  const decisions = (result.body && result.body.decisions) || [];
+  if (!decisions.length) { emptyRow(body, 5, 'No audit records available.'); return; }
+  for (const d of decisions) {
+    const tr = document.createElement('tr');
+    tr.appendChild(tdCell((d.decided_at || '').slice(0, 19)));
+    const th = tdCell(d.thread_id || ''); th.className = 'thread-id';
+    tr.appendChild(th);
+    tr.appendChild(tdCell(pill(threadStatus({ paused_for_review: false, human_decision: d.decision }))));
+    tr.appendChild(tdCell(d.reviewer));
+    tr.appendChild(tdCell(d.comments));
+    body.appendChild(tr);
+  }
+}
+
 /* --- event wiring (no inline handlers: CSP-compatible) --- */
 document.getElementById('btn-analyze').addEventListener('click', analyze);
 document.getElementById('btn-load').addEventListener('click', loadReview);
 document.getElementById('btn-approve').addEventListener('click', function() { decide('APPROVE'); });
 document.getElementById('btn-reject').addEventListener('click', function() { decide('REJECT'); });
 document.getElementById('btn-investigate').addEventListener('click', function() { decide('INVESTIGATE'); });
+document.getElementById('btn-queue').addEventListener('click', loadQueue);
+document.getElementById('btn-audit').addEventListener('click', loadAudit);
+/* after a decision, refresh the queue so completed cases leave the
+   pending group and appear in decision history immediately */
+(function () {
+  const originalDecide = decide;
+  decide = async function (d) { await originalDecide(d); loadQueue(); loadAudit(); };
+})();
+loadQueue();
+loadAudit();
 </script>
 </body>
 </html>

@@ -175,6 +175,76 @@ def status() -> dict:
     }
 
 
+def recent_activity(decisions_limit: int = 50, events_limit: int = 100) -> dict:
+    """READ-ONLY recent audit activity for the reviewer audit trail.
+
+    Returns the latest recorded decisions (with their review thread) and
+    the latest append-only lifecycle events. Read path only: it never
+    writes, mutates or deletes audit history. The authoritative decision
+    record remains the LangGraph checkpoint system — these rows are the
+    audit projection written alongside it.
+    """
+    out: dict = {
+        "database": AUDIT_DATABASE,
+        "decisions": [],
+        "events": [],
+    }
+    try:
+        with _get_pool().connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT d.decision, d.reviewer, d.decided_at, d.comments,
+                           i.thread_id, i.transaction_id
+                    FROM decisions d
+                    LEFT JOIN investigations i ON i.id = d.investigation_id
+                    ORDER BY d.decided_at DESC
+                    LIMIT %s
+                    """,
+                    (int(decisions_limit),),
+                )
+                out["decisions"] = [
+                    {
+                        "decision": r["decision"],
+                        "reviewer": r["reviewer"],
+                        "decided_at": str(r["decided_at"]),
+                        "comments": r["comments"] or "",
+                        "thread_id": r["thread_id"] or "",
+                        "transaction_id": str(r["transaction_id"] or ""),
+                    }
+                    for r in cur.fetchall()
+                ]
+                cur.execute(
+                    """
+                    SELECT entity_type, entity_id, action, actor, details,
+                           created_at
+                    FROM audit_events
+                    ORDER BY created_at DESC
+                    LIMIT %s
+                    """,
+                    (int(events_limit),),
+                )
+                out["events"] = [
+                    {
+                        "entity_type": r["entity_type"],
+                        "entity_id": str(r["entity_id"]),
+                        "action": r["action"],
+                        "actor": r["actor"],
+                        "details": str(r["details"] or "")[:300],
+                        "created_at": str(r["created_at"]),
+                    }
+                    for r in cur.fetchall()
+                ]
+        out["status"] = "ok"
+    except Exception as exc:  # noqa: BLE001 - read path never raises
+        out["status"] = "degraded"
+        out["error"] = observability.classify_error(exc)
+        observability.METRICS.record(
+            "audit_read", status="error", event="recent_activity"
+        )
+    return out
+
+
 def _note_failure(event: str, exc: Exception):
     """Record an audit-write failure: log + metric + status flag."""
     _status["ok"] = False

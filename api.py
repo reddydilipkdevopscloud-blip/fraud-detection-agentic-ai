@@ -251,12 +251,15 @@ class DecisionRequest(BaseModel):
 
 
 def _unknown_thread(thread_id: str) -> bool:
+    """True only when the thread has NO persisted checkpoints at all.
+
+    Real threads that merely lack a decision or final answer (pure
+    RAG questions, non-review graphs) are returned by the API with
+    honest N/A fields — not as 404 — so they remain visible in the
+    review console queue.
+    """
     state = hitl.get_review_state(thread_id)
-    return (
-        not state["next_node"]
-        and not state["human_decision"]
-        and not state["answer"]
-    )
+    return not state.get("thread_exists", False)
 
 
 # ---------------------------------------------------------------------
@@ -489,6 +492,139 @@ def decide(
                 )
     finally:
         _release_thread_lock(thread_id, lock)
+
+
+# ---------------------------------------------------------------------
+# Primary console surfaces: review queue + audit trail (READ-ONLY)
+# ---------------------------------------------------------------------
+# The primary operational console experience. The pending review
+# queue is derived from THIS app's own authoritative LangGraph
+# checkpointer (no external mirror, no warehouse dependency, no new
+# grants), and each thread's live state is read with the same
+# get_review_state() used by GET /fraud/review/{thread_id} — one source
+# of truth, no duplicated state or decision logic. Decision history is
+# derived from the same live states; the audit trail is a read-only
+# projection of the existing fraud-platform audit tables. Nothing in
+# this section writes or mutates review state.
+
+QUEUE_MAX_THREADS = 200
+
+
+@app.get(
+    "/fraud/queue",
+    dependencies=[Depends(require_authorized_reviewer)],
+)
+def review_queue():
+    """All review threads with live state, from the checkpointer.
+
+    Discovery: thread IDs grouped from the checkpoints table (the same
+    authoritative store the workflow writes). State: per-thread
+    get_review_state(), identical to GET /fraud/review/{thread_id}, so
+    the queue can never disagree with the review endpoint. Threads are
+    ordered awaiting-review first, then decided, then other.
+    """
+    with observability.timed("api_queue"):
+        if _pool is None or _pool.closed:
+            raise HTTPException(
+                status_code=503, detail="Checkpointer pool unavailable."
+            )
+        try:
+            with _pool.connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT thread_id, COUNT(*) AS checkpoint_count
+                        FROM checkpoints
+                        GROUP BY thread_id
+                        """
+                    )
+                    discovered = [
+                        (r["thread_id"], int(r["checkpoint_count"]))
+                        for r in cur.fetchall()
+                    ]
+        except Exception as exc:
+            observability.METRICS.record(
+                "api_queue", status="error", error=type(exc).__name__
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=f"Thread discovery failed: {type(exc).__name__}",
+            ) from exc
+
+        entries = []
+        fetch_errors = 0
+        for thread_id, checkpoint_count in discovered[:QUEUE_MAX_THREADS]:
+            entry = {
+                "thread_id": thread_id,
+                "checkpoint_count": checkpoint_count,
+            }
+            try:
+                state = hitl.get_review_state(thread_id)
+            except Exception as exc:  # noqa: BLE001 - per-thread isolation
+                fetch_errors += 1
+                entry["live_state"] = None
+                entry["lookup_error"] = type(exc).__name__
+                entries.append(entry)
+                continue
+            if not state.get("thread_exists", True):
+                fetch_errors += 1
+                entry["live_state"] = None
+                entry["lookup_error"] = "missing"
+            else:
+                entry["live_state"] = state
+                entry["lookup_error"] = None
+            entries.append(entry)
+
+        def _rank(e):
+            ls = e.get("live_state")
+            if ls and ls.get("paused_for_review"):
+                return 0
+            if ls and ls.get("human_decision"):
+                return 1
+            return 2
+
+        entries.sort(key=_rank)
+        observability.METRICS.record(
+            "api_queue",
+            status="success",
+            threads=len(entries),
+            fetch_errors=fetch_errors,
+        )
+        return {
+            "threads": entries,
+            "fetch_errors": fetch_errors,
+            "discovery_source": "langgraph_checkpointer",
+        }
+
+
+@app.get(
+    "/fraud/audit",
+    dependencies=[Depends(require_authorized_reviewer)],
+)
+def review_audit():
+    """Read-only audit trail: recent decisions + lifecycle events.
+
+    The authoritative decision record is this app's LangGraph
+    checkpoint system; this endpoint surfaces the accompanying audit
+    projection (fraud-platform tables) for the reviewer UI. Read-only —
+    it can never create, change or delete audit history.
+    """
+    with observability.timed("api_audit"):
+        result = audit.recent_activity()
+        if result.get("status") != "ok":
+            observability.METRICS.record(
+                "api_audit", status="error", error=result.get("error")
+            )
+            raise HTTPException(
+                status_code=503,
+                detail=f"Audit store unavailable: {result.get('error')}",
+            )
+        observability.METRICS.record("api_audit", status="success")
+        result["note"] = (
+            "Authoritative decisions live in this app's LangGraph "
+            "checkpoints; these rows are the audit projection."
+        )
+        return result
 
 
 @app.get("/", response_class=HTMLResponse)
